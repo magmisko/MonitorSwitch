@@ -45,6 +45,7 @@ def validate(catalog):
         controls = monitor.get('controls')
         require(isinstance(controls, list) and all(isinstance(c, str) for c in controls), ident + ': controls must be a list')
         require(len(controls) == len(set(controls)) and set(controls) <= {'brightness', 'volume'}, ident + ': only brightness and volume controls are supported')
+        require('disconnect' not in monitor or type(monitor['disconnect']) is bool, ident + ': disconnect must be true or false')
         require(isinstance(monitor.get('verification'), str) and bool(monitor['verification'].strip()), ident + ': describe hardware verification')
 
 

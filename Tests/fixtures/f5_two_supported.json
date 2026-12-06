@@ -1,0 +1,35 @@
+{
+ "bootId": "BOOT-A",
+ "displays": [
+  {
+   "id": 1,
+   "vendor": 1552,
+   "model": 40000,
+   "builtin": true,
+   "active": true,
+   "main": true,
+   "mirrorOf": 0,
+   "virtual": false
+  },
+  {
+   "id": 5,
+   "vendor": 1715,
+   "model": 17120,
+   "builtin": false,
+   "active": true,
+   "main": false,
+   "mirrorOf": 0,
+   "virtual": false
+  },
+  {
+   "id": 4,
+   "vendor": 1715,
+   "model": 12846,
+   "builtin": false,
+   "active": true,
+   "main": false,
+   "mirrorOf": 0,
+   "virtual": false
+  }
+ ]
+}

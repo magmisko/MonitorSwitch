@@ -61,7 +61,8 @@
         "brightness",
         "volume"
       ],
-      "verification": "All five input values confirmed by the capabilities reply; DisplayPort read confirmed. Brightness and volume writes/readbacks verified and original values restored. Active HDMI signals have not been checked; HDMI 3/4 naming follows firmware mapping."
+      "disconnect": true,
+      "verification": "All five input values confirmed by the capabilities reply; DisplayPort read confirmed. Brightness and volume writes/readbacks verified and original values restored. Active HDMI signals have not been checked; HDMI 3/4 naming follows firmware mapping. Software disconnect/reconnect (private CGSConfigureDisplayEnabled, session scope) verified once on a MacBook Pro M4 Max, macOS 26.6.2, over DisplayPort."
     }
   ]
 }

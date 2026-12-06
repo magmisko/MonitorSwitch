@@ -50,6 +50,19 @@ class ProfileValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hardware verification'):
             validator.validate(self.catalog)
 
+    def test_disconnect_must_be_a_real_boolean(self):
+        for bad in ('yes', 1, 0, None, [True]):
+            self.catalog['monitors'][0]['disconnect'] = bad
+            with self.assertRaisesRegex(ValueError, 'disconnect'):
+                validator.validate(self.catalog)
+        for good in (True, False):
+            self.catalog['monitors'][0]['disconnect'] = good
+            validator.validate(self.catalog)
+
+    def test_only_the_verified_monitor_offers_disconnect(self):
+        allowed = {m['id'] for m in self.catalog['monitors'] if m.get('disconnect') is True}
+        self.assertEqual(allowed, {'asus-pg42uq'})
+
 
 if __name__ == '__main__':
     unittest.main()
