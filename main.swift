@@ -30,7 +30,7 @@ struct Bridge {
         do { try task.run() } catch { return (-1, Data(error.localizedDescription.utf8)) }
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             task.terminate()
-            return (-1, Data((timeout > 5 ? "The display change is taking too long. Try Reconnect Displays, or sleep and wake the Mac." : "The monitor is not responding. Try its physical input button.").utf8))
+            return (-1, Data((timeout > 5 ? "The display change is taking too long. Try Reconnect Displays, then replug the cable once." : "The monitor is not responding. Try its physical input button.").utf8))
         }
         return (task.terminationStatus, pipe.fileHandleForReading.readDataToEndOfFile())
     }

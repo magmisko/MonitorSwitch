@@ -62,7 +62,7 @@
         "volume"
       ],
       "disconnect": true,
-      "verification": "All five input values confirmed by the capabilities reply; DisplayPort read confirmed. Brightness and volume writes/readbacks verified and original values restored. Active HDMI signals have not been checked; HDMI 3/4 naming follows firmware mapping. Software disconnect/reconnect (private CGSConfigureDisplayEnabled, session scope) verified once on a MacBook Pro M4 Max, macOS 26.6.2, over DisplayPort."
+      "verification": "All five input values confirmed by the capabilities reply; DisplayPort read confirmed. Brightness and volume writes/readbacks verified and original values restored. Active HDMI signals have not been checked; HDMI 3/4 naming follows firmware mapping. Software disconnect/reconnect (private CGSConfigureDisplayEnabled, session scope) verified on a MacBook Pro M4 Max, macOS 26.6.2, over DisplayPort: disconnect 0.15 s, reconnect 0.37 s, main display restored, input 15 read afterwards; full sleep and wake does not restore a disconnected display. Replug, logout and reboot untested."
     }
   ]
 }

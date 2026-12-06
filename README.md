@@ -42,10 +42,10 @@ For monitors whose profile allows it (PG42UQ), **Disconnect Display** makes macO
 
 - It uses the **private** macOS call `CGSConfigureDisplayEnabled`, looked up at run time and applied for the login session only. Apple may change it; if it is missing the app shows an error and input switching keeps working. The app is not suitable for the Mac App Store.
 - Refused (exit 8) when no other real, active display would stay lit. The built-in display is never disconnected.
-- Verified once, by hand, on a MacBook Pro (M4 Max) with macOS 26.6.2 and a PG42UQ over DisplayPort. Sleep/wake, replug, logout and reboot behaviour, other Macs and other macOS versions are **not verified**.
-- macOS may bring the display back by itself after sleep. MonitorSwitch does not re-disconnect it.
+- Verified once, by hand, on a MacBook Pro (M4 Max) with macOS 26.6.2 and a PG42UQ over DisplayPort. Sleep/wake was tested and does **not** bring the display back. Replug, logout and reboot behaviour, other Macs and other macOS versions are **not verified**.
+- Sleeping and waking the Mac did not bring the display back in testing; use Reconnect Display. Other Macs or macOS versions may differ, and MonitorSwitch does not re-disconnect a display that returns by itself.
 
-**If the screen stays dark, in this order:** 1. run `ddc-bridge reconnect-all` in Terminal (or choose **Reconnect Displays** in the menu); 2. sleep and wake the Mac; 3. replug the display cable once; 4. log out or restart.
+**If the screen stays dark, in this order:** 1. run `ddc-bridge reconnect-all` in Terminal (or choose **Reconnect Displays** in the menu); 2. replug the display cable once; 3. log out or restart.
 
 ## Small by design
 

@@ -25,7 +25,7 @@ Small native macOS menu bar app. Swift/AppKit UI; a short-lived Objective-C help
 
 - `disconnect`, `reconnect` and `reconnect-all` use the private `CGSConfigureDisplayEnabled` via `dlsym` (never a link-time reference), inside `CGBeginDisplayConfiguration`/`CGCompleteDisplayConfiguration` with `kCGConfigureForSession`. Exit 0 means the online list was verified. Do not replace the policy checks (other real active display remains, built-in never, one supported monitor) or the boot-session hint.
 - Agents and CI never run a real disconnect or reconnect; the owner tests on hardware. Policy tests use `--snapshot` fixtures only. Keep the plan and its spike results in `docs/display-disconnect-plan.md`.
-- The app does not poll, observe display changes or re-disconnect after sleep. Menu state is read at launch, on menu open and after a command. Helper display verbs get a 25 s timeout in `Bridge.run`.
+- The app does not poll, observe display changes or re-disconnect. Sleep/wake does not restore a disconnected display (measured 2026-12-06); rescue order: menu Reconnect Display / `reconnect-all`, replug the cable once, log out or restart. Menu state is read at launch, on menu open and after a command. Helper display verbs get a 25 s timeout in `Bridge.run`.
 
 ## Local release checks
 

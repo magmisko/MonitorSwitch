@@ -279,7 +279,7 @@ static int reconnectVerb(NSDictionary *profile, NSArray *displays, NSString *boo
             printLine(out); return 0;
         }
     }
-    if (hint) return fail(ExitTimeout, @"The display did not come back. Next: sleep and wake the Mac, then replug the cable, then log out.");
+    if (hint) return fail(ExitTimeout, @"The display did not come back. Next: run reconnect-all, then replug the cable once, then log out or restart.");
     return fail(ExitNone, @"That monitor is not online and no disconnected display was found.");
 }
 
@@ -303,7 +303,7 @@ static int reconnectAllVerb(NSArray *displays, NSString *bootID) {
         if (online) [back addObject:candidate];
     }
     if (back.count) removeHint();
-    else if (hint) return fail(ExitTimeout, @"The display did not come back. Next: sleep and wake the Mac, then replug the cable, then log out.");
+    else if (hint) return fail(ExitTimeout, @"The display did not come back. Next: run reconnect-all, then replug the cable once, then log out or restart.");
     printLine(@{@"changed": @(back.count > 0), @"reconnected": back});
     return 0;
 }

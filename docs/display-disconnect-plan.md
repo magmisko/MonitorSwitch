@@ -54,7 +54,7 @@ CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
 | Event while disconnected | Expected | Proof |
 | --- | --- | --- |
 | App or helper crashes / is quit | Nothing changes: the state lives in WindowServer, the helper is short-lived. Any later `reconnect` works without stored state. | L6 |
-| Mac sleeps and wakes | macOS may bring the display back by itself (BetterDisplay guide, Lunar's settings text). MonitorSwitch does **not** re-disconnect (no observers, no polling); the caller holds `caffeinate` and re-checks. Display-only sleep: **(unverified)** | L4, L7a |
+| Mac sleeps and wakes | **Measured (L7a, 2026-12-06): full sleep and wake does NOT bring the display back**; `reconnect` was needed. MonitorSwitch does not re-disconnect (no observers, no polling); the caller holds `caffeinate` and re-checks. Display-only sleep: **(unverified)** | L4 |
 | Logout / reboot | Display returns (ForSession). **(unverified)** | L7c/d, owner's choice |
 | Cable unplug / replug | Usually returns, possibly with a new ID; some reports needed another port. **(unverified)** | L7b |
 | PG42UQ is the main display | Menu bar and windows move to another display as on a real unplug; on reconnect macOS restores its saved arrangement **(unverified)**. Output reports `wasMain`; main/origin are compared after reconnect and a mismatch is printed, not silently accepted. | L5 |
@@ -64,9 +64,9 @@ CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
 
 Rescue without the menu app, in the order the owner uses them (built-in and A6PLUS stay lit, so a screen is always there):
 1. Terminal: `/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge reconnect-all`
-2. Sleep and wake the Mac (close and open the lid, or Apple menu > Sleep).
-3. Replug the DisplayPort cable once (a rescue, not a nightly habit).
-4. Log out or restart.
+2. Replug the DisplayPort cable once (a rescue, not a nightly habit).
+3. Log out or restart.
+(Sleep and wake was step 2 in the plan; measured L7a: it does not restore the display, so it is removed.)
 Last resort seen in reports: `sudo killall -HUP WindowServer` (ends the session). Each of 1-3 is tried in L7.
 
 ## 3. Impact on the app
@@ -178,7 +178,7 @@ per step the command, exit code, JSON, seconds, online IDs with vendor/model, th
   exit 10 from the verified wait. L1-L5 are rerun on each major macOS before the README claims it.
 - **No silent failure:** every non-zero exit reaches `showError` with the helper's sentence; a refusal says why;
   a failed reconnect names the next rescue step.
-- **A public user ends up dark:** the remaining-display refusal, ForSession, `reconnect-all`, sleep/wake.
+- **A public user ends up dark:** the remaining-display refusal, ForSession, `reconnect-all`, replug.
 - **Display returns by itself mid-night:** not fought by the app; the caller's end check catches it.
 - **Sweep in `reconnect`** may also enable a display another tool disabled; only reached when the hint fails.
 
@@ -206,4 +206,4 @@ active non-mirror display remains. Two disconnect cycles in total, no more (owne
 
 Confirmed: the call works for the PG42UQ on this Mac; the vendor number of `AUS` is 1715; the sweep touches only the
 disabled display. Answers open question "does `CGSGetDisplayList` matter": not needed, the sweep is enough.
-Still unverified: monitor standby (owner's eye), window positions after reconnect, sleep/wake, replug, logout, reboot.
+Still unverified: monitor standby (owner's eye), replug, logout, reboot.
