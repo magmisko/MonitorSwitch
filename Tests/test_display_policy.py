@@ -6,6 +6,7 @@ DDC_BRIDGE=/path/to/ddc-bridge selects a prebuilt helper; otherwise the test com
 import json
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ def build_helper(folder):
     return out
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'needs macOS to build and run the helper')
 class DisplayPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

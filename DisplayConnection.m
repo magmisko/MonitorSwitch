@@ -10,7 +10,8 @@
 DisplayOptions gDisplayOptions;
 
 enum { ExitUsage = 2, ExitNone = 3, ExitAmbiguous = 6, ExitRefused = 8, ExitNoCall = 9, ExitTimeout = 10, ExitBusy = 11 };
-static const int kDisconnectDeadline = 10, kReconnectDeadline = 20, kMaxDisplayID = 32;
+#define kMaxDisplayID 32
+static const int kDisconnectDeadline = 10, kReconnectDeadline = 20;
 
 BOOL isDisplayVerb(const char *verb) {
     return !strcmp(verb, "status") || !strcmp(verb, "disconnect") || !strcmp(verb, "reconnect") || !strcmp(verb, "reconnect-all");

@@ -17,7 +17,7 @@ mkdir -p build/ModuleCache "$APP/Contents/MacOS" "$APP/Contents/Resources"
 LINK_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_VERSION" -Xlinker "$SDK_VERSION")
 xcrun clang -Os -fmodules -fmodules-cache-path="$PWD/build/ModuleCache" \
   -isysroot "$SDK_PATH" -mmacosx-version-min="$MIN_VERSION" \
-  -I Vendor/m1ddc DDCBridge.m Vendor/m1ddc/ioregistry.m \
+  -I Vendor/m1ddc DDCBridge.m DisplayConnection.m Vendor/m1ddc/ioregistry.m \
   -framework Foundation -framework IOKit -framework CoreGraphics -framework CoreDisplay \
   "${LINK_FLAGS[@]}" -o "$APP/Contents/Resources/ddc-bridge"
 xcrun swiftc -O -sdk "$SDK_PATH" -target "arm64-apple-macos$MIN_VERSION" \
@@ -37,8 +37,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
-<key>CFBundleShortVersionString</key><string>1.4</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.5</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

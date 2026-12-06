@@ -7,9 +7,10 @@ struct MonitorProfile: Decodable {
     let name: String
     let ports: [Port]
     let controls: [String]
+    let disconnect: Bool?
 }
 struct Catalog: Decodable { let schemaVersion: Int; let monitors: [MonitorProfile] }
-struct MonitorInfo: Decodable { let profile: String; let model: String; let input: Int? }
+struct MonitorInfo: Decodable { let profile: String; let model: String; let input: Int?; let connection: String? }
 struct ControlValue: Decodable {
     let available: Bool
     let value: Int?
@@ -17,7 +18,8 @@ struct ControlValue: Decodable {
 }
 
 struct Bridge {
-    static func run(_ arguments: [String]) -> (Int32, Data) {
+    static let displayTimeout = 25.0
+    static func run(_ arguments: [String], timeout: Double = 5) -> (Int32, Data) {
         let task = Process()
         task.executableURL = Bundle.main.url(forResource: "ddc-bridge", withExtension: nil)
         task.arguments = arguments
@@ -26,9 +28,9 @@ struct Bridge {
         let finished = DispatchSemaphore(value: 0)
         task.terminationHandler = { _ in finished.signal() }
         do { try task.run() } catch { return (-1, Data(error.localizedDescription.utf8)) }
-        if finished.wait(timeout: .now() + 5) == .timedOut {
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
             task.terminate()
-            return (-1, Data("The monitor is not responding. Try its physical input button.".utf8))
+            return (-1, Data((timeout > 5 ? "The display change is taking too long. Try Reconnect Displays, or sleep and wake the Mac." : "The monitor is not responding. Try its physical input button.").utf8))
         }
         return (task.terminationStatus, pipe.fileHandleForReading.readDataToEndOfFile())
     }
@@ -108,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var profiles: [MonitorProfile] = []
     private var profile: MonitorProfile?
     private var currentInput: Int?
+    private var isDisconnected = false
+    private var connectionBusy = false
+    private var shownDisconnected = false
     private var portItems: [NSMenuItem] = []
     private var rows: [String: ControlRow] = [:]
     private var hotkeys: [EventHotKeyRef] = []
@@ -135,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private func updateLabels() {
         guard let profile else { return }
+        if isDisconnected { currentItem.title = "\(profile.name) · disconnected"; return }
         for (port, entry) in zip(profile.ports, portItems) {
             entry.title = displayName(port, in: profile)
             entry.state = currentInput == port.code ? .on : .off
@@ -168,7 +174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu() {
         menu.removeAllItems(); controlsMenu.removeAllItems(); portItems.removeAll(); rows.removeAll()
         currentItem.isEnabled = false; menu.addItem(currentItem); menu.addItem(.separator())
-        if let profile {
+        shownDisconnected = isDisconnected
+        if profile != nil, isDisconnected {
+            menu.addItem(item("Reconnect Display", #selector(reconnectDisplay)))
+            menu.addItem(.separator())
+        } else if profile == nil {
+            menu.addItem(item("Reconnect Displays", #selector(reconnectAllDisplays)))
+            menu.addItem(.separator())
+        } else if let profile {
             for (index, port) in profile.ports.enumerated() {
                 let entry = item(displayName(port, in: profile), #selector(selectPort), key: String(index + 1))
                 entry.tag = port.code; portItems.append(entry); menu.addItem(entry)
@@ -183,9 +196,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let controls = NSMenuItem(title: "Controls", action: nil, keyEquivalent: "")
                 controls.submenu = controlsMenu; menu.addItem(controls); menu.addItem(.separator())
             }
+            if profile.disconnect == true {
+                menu.addItem(item("Disconnect Display", #selector(disconnectDisplay)))
+                menu.addItem(.separator())
+            }
         }
         let names = item("Port Names…", #selector(editNames))
-        names.keyEquivalent = ","; names.keyEquivalentModifierMask = [.command]; names.isEnabled = profile != nil
+        names.keyEquivalent = ","; names.keyEquivalentModifierMask = [.command]; names.isEnabled = profile != nil && !isDisconnected
         menu.addItem(names)
         menu.addItem(item("About MonitorSwitch…", #selector(about)))
         menu.addItem(item("Quit MonitorSwitch", #selector(quit)))
@@ -206,15 +223,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let previous = self.profile?.id
                 self.profile = info.flatMap { data in self.profiles.first { $0.id == data.profile } }
                 self.currentInput = info?.input
+                self.isDisconnected = info?.connection == "disconnected"
                 if self.profile == nil { self.currentItem.title = "No supported monitor available" }
-                if previous != self.profile?.id || self.portItems.isEmpty { self.rebuildMenu() }
+                if previous != self.profile?.id || self.shownDisconnected != self.isDisconnected || (self.portItems.isEmpty && self.profile != nil && !self.isDisconnected) { self.rebuildMenu() }
                 else { self.updateLabels() }
                 if CommandLine.arguments.contains("--settings"), self.namesWindow == nil, self.profile != nil { self.editNames() }
             }
         }
     }
     private func refreshControls() {
-        guard let profile, !readingControls else { return }
+        guard let profile, !isDisconnected, !readingControls else { return }
         readingControls = true
         let id = profile.id
         worker.async {
@@ -240,13 +258,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    private func changeConnection(_ arguments: [String], failure: String) {
+        guard !connectionBusy else { return }
+        connectionBusy = true
+        currentItem.title = "Working…"
+        worker.async {
+            let result = Bridge.run(arguments, timeout: Bridge.displayTimeout)
+            DispatchQueue.main.async {
+                self.connectionBusy = false
+                if result.0 != 0 { self.showError(failure, data: result.1) }
+                self.refreshMonitor()
+            }
+        }
+    }
+    @objc private func disconnectDisplay() {
+        guard let profile, profile.disconnect == true else { return }
+        changeConnection(["disconnect", profile.id], failure: "Could not disconnect the display")
+    }
+    @objc private func reconnectDisplay() {
+        guard let profile else { return }
+        changeConnection(["reconnect", profile.id], failure: "Could not reconnect the display")
+    }
+    @objc private func reconnectAllDisplays() {
+        changeConnection(["reconnect-all"], failure: "Could not reconnect displays")
+    }
     private func showError(_ title: String, data: Data) {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = Bridge.message(data)
         NSApp.activate(ignoringOtherApps: true); alert.runModal()
     }
     @objc private func selectPort(_ sender: NSMenuItem) { select(sender.tag) }
     private func select(_ code: Int) {
-        guard let profile, profile.ports.contains(where: { $0.code == code }) else { return }
+        guard !isDisconnected, let profile, profile.ports.contains(where: { $0.code == code }) else { return }
         let id = profile.id
         currentItem.title = "Switching…"
         worker.async {
@@ -260,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     func selectShortcut(_ index: Int) {
-        guard let ports = profile?.ports, ports.indices.contains(index) else { return }
+        guard !isDisconnected, let ports = profile?.ports, ports.indices.contains(index) else { return }
         select(ports[index].code)
     }
 
@@ -336,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if result != noErr { shortcutsRegistered = false; return }
         }
         let keys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
-        for index in 0..<(profile?.ports.count ?? 0) where index < keys.count {
+        for index in 0..<(isDisconnected ? 0 : (profile?.ports.count ?? 0)) where index < keys.count {
             var ref: EventHotKeyRef?
             let result = RegisterEventHotKey(UInt32(keys[index]), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x4d4b4953, id: UInt32(index + 1)), GetApplicationEventTarget(), 0, &ref)
             if result == noErr, let ref { hotkeys.append(ref) } else { shortcutsRegistered = false }

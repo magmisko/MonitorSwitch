@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5
+
+- Add **Disconnect Display** / **Reconnect Display** for profiles with `"disconnect": true` (currently the PG42UQ). macOS then treats the monitor as unplugged and the monitor goes to standby, without unplugging the cable. The change lasts for the login session.
+- Add helper commands `status`, `disconnect`, `reconnect` and `reconnect-all` for scripts. Exit 0 means the state was verified; other exit codes are documented in `CONTRIBUTING.md`.
+- Refuse to disconnect when no other real, active display would stay lit, and when several supported monitors are present.
+- Uses a private macOS call, looked up at run time; if it is missing, only this feature reports an error and input switching is unaffected.
+- `info` reports a `connection` field. Fixture tests cover the safety policy without touching a display.
+
 ## 1.4
 
 - Keep input selection directly in the main menu; put brightness and volume inside Controls ▸.

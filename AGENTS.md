@@ -21,6 +21,12 @@ Small native macOS menu bar app. Swift/AppKit UI; a short-lived Objective-C help
 - Inputs stay in the main menu. Brightness and volume stay in Controls ▸. Read those controls only when opening the submenu. Percent labels update continuously while dragging; commit one DDC write transaction only after mouse tracking ends. Do not add polling, debounce timers, per-drag hardware writes or extra runtime dependencies.
 - Vendored m1ddc transport remains under its MIT license. Keep the license in source and app resources.
 
+## Display disconnect
+
+- `disconnect`, `reconnect` and `reconnect-all` use the private `CGSConfigureDisplayEnabled` via `dlsym` (never a link-time reference), inside `CGBeginDisplayConfiguration`/`CGCompleteDisplayConfiguration` with `kCGConfigureForSession`. Exit 0 means the online list was verified. Do not replace the policy checks (other real active display remains, built-in never, one supported monitor) or the boot-session hint.
+- Agents and CI never run a real disconnect or reconnect; the owner tests on hardware. Policy tests use `--snapshot` fixtures only. Keep the plan and its spike results in `docs/display-disconnect-plan.md`.
+- The app does not poll, observe display changes or re-disconnect after sleep. Menu state is read at launch, on menu open and after a command. Helper display verbs get a 25 s timeout in `Bridge.run`.
+
 ## Local release checks
 
 - Use the shared MK Locks tool when available for builds, tests and measurements. Build with background priority and one local project build at a time. Never stop the owner's running app; ask them to quit it when the final tested update is ready to install.

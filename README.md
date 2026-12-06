@@ -31,11 +31,27 @@ Global shortcuts are **Control + Option + Command + 1–9**, in the displayed po
 
 The checkmark shows the input reported by the monitor, rather than confirming an active video signal. A console must be awake and its dock powered. MonitorSwitch does not send HDMI-CEC wake commands. If switching back fails, use the monitor's physical input button.
 
+## Disconnect Display
+
+For monitors whose profile allows it (PG42UQ), **Disconnect Display** makes macOS treat the monitor as unplugged. It disappears from Displays, windows move to your other screen, and the monitor loses its signal and goes to standby. **Reconnect Display** brings it back. The same is available to scripts:
+
+```sh
+"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" disconnect asus-pg42uq
+"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" reconnect asus-pg42uq
+```
+
+- It uses the **private** macOS call `CGSConfigureDisplayEnabled`, looked up at run time and applied for the login session only. Apple may change it; if it is missing the app shows an error and input switching keeps working. The app is not suitable for the Mac App Store.
+- Refused (exit 8) when no other real, active display would stay lit. The built-in display is never disconnected.
+- Verified once, by hand, on a MacBook Pro (M4 Max) with macOS 26.6.2 and a PG42UQ over DisplayPort. Sleep/wake, replug, logout and reboot behaviour, other Macs and other macOS versions are **not verified**.
+- macOS may bring the display back by itself after sleep. MonitorSwitch does not re-disconnect it.
+
+**If the screen stays dark, in this order:** 1. run `ddc-bridge reconnect-all` in Terminal (or choose **Reconnect Displays** in the menu); 2. sleep and wake the Mac; 3. replug the display cable once; 4. log out or restart.
+
 ## Small by design
 
 - Native Swift/AppKit controls; no web runtime or extra runtime dependencies.
 - No network requests, telemetry or continuous polling.
-- Reads the input at launch, when opening the main menu and after switching.
+- Reads the input and connection state at launch, when opening the main menu and after switching or reconnecting.
 - Reads brightness and volume only when opening Controls or verifying a requested change.
 - No Accessibility or Screen Recording permission needed for the global shortcuts.
 - Does not start automatically at login.
