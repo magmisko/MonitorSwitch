@@ -2,6 +2,7 @@
 #import <IOKit/IOKitLib.h>
 #import <mach-o/dyld.h>
 #include "ioregistry.h"
+#include "DisplayConnection.h"
 
 extern IOReturn IOAVServiceReadI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
 extern IOReturn IOAVServiceWriteI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
@@ -116,17 +117,43 @@ static NSDictionary *readControl(DDCTransport t, uint8_t code) {
     return @{@"available": @YES, @"value": @(value), @"maximum": @(maximum)};
 }
 
-int main(int argc, const char *argv[]) {
+// Test-only options (--dry-run, --snapshot FILE, --state-dir DIR) are removed before the verbs are parsed.
+static int stripOptions(int argc, const char *argv[], const char *out[]) {
+    int n = 0;
+    for (int i = 0; i < argc; i++) {
+        if (i > 0 && !strcmp(argv[i], "--dry-run")) gDisplayOptions.dryRun = YES;
+        else if (i > 0 && i + 1 < argc && !strcmp(argv[i], "--snapshot")) gDisplayOptions.snapshotPath = argv[++i];
+        else if (i > 0 && i + 1 < argc && !strcmp(argv[i], "--state-dir")) gDisplayOptions.stateDir = argv[++i];
+        else out[n++] = argv[i];
+    }
+    return n;
+}
+
+int main(int rawCount, const char *rawArguments[]) {
     @autoreleasepool {
+        const char *stripped[64] = {0};
+        if (rawCount > 60) return 2;
+        int argc = stripOptions(rawCount, rawArguments, stripped);
+        const char **argv = stripped;
+        if (argc >= 2 && isDisplayVerb(argv[1])) {
+            NSArray *catalog = loadProfiles();
+            if (!catalog.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }
+            return runDisplayVerb(argv[1], argc - 2, argv + 2, catalog);
+        }
         if (argc == 2 && strcmp(argv[1], "list") == 0) { printJSON(listDisplays()); return 0; }
         BOOL info = argc == 2 && strcmp(argv[1], "info") == 0;
         BOOL controls = argc == 3 && strcmp(argv[1], "controls") == 0;
         BOOL setting = argc == 5 && strcmp(argv[1], "set") == 0;
         if (!info && !controls && !setting) {
-            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE\n"); return 2;
+            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all\n"); return 2;
         }
         NSArray *profiles = loadProfiles();
         if (!profiles.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }
+        if (info) {
+            NSDictionary *disconnected = nil; int code = 0;
+            if (disconnectedInfo(profiles, &disconnected, &code)) { printJSON(disconnected); return 0; }
+            if (code) return code;
+        }
         Monitor m = findMonitor(profiles);
         if (m.ambiguous) { fprintf(stderr, "Multiple supported monitors are connected. This version supports one at a time.\n"); return 6; }
         if (!m.transport.service) { fprintf(stderr, "No supported monitor is available. Enable DDC/CI or request a profile on GitHub.\n"); return 3; }
@@ -136,7 +163,7 @@ int main(int argc, const char *argv[]) {
         } else if (info) {
             unsigned value = 0, maximum = 0;
             BOOL ok = readFeature(m.transport, 0x60, &value, &maximum);
-            printJSON(@{@"profile": m.profile[@"id"], @"model": m.profile[@"name"], @"input": ok ? @(value) : (id)[NSNull null]});
+            printJSON(@{@"profile": m.profile[@"id"], @"model": m.profile[@"name"], @"input": ok ? @(value) : (id)[NSNull null], @"connection": @"connected"});
         } else if (controls) {
             NSMutableDictionary *values = [NSMutableDictionary dictionary];
             for (NSString *name in m.profile[@"controls"]) {
