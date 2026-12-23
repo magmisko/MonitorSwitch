@@ -13,6 +13,6 @@ extern DisplayOptions gDisplayOptions;
 
 BOOL isDisplayVerb(const char *verb);
 int runDisplayVerb(const char *verb, int count, const char **args, NSArray *profiles);
-// For `info`: when the hint says the profile is soft-disconnected, fills `output` and returns YES.
+// For `info`: when the hint says a profile is soft-disconnected and no supported monitor is online, fills `output` and returns YES.
 // A nonzero *exitCode with a NO return means the caller must stop (e.g. 6: several supported monitors).
 BOOL disconnectedInfo(NSArray *profiles, NSDictionary **output, int *exitCode);

@@ -114,6 +114,8 @@ static void writeHint(NSString *profile, unsigned displayID, NSString *bootID, B
     [data writeToFile:hintPath() atomically:YES];
 }
 
+static BOOL hintIsFor(NSDictionary *hint, NSDictionary *profile) { return hint && [hint[@"profile"] isEqual:profile[@"id"]]; }
+
 // A hint is valid only inside the boot session that wrote it. A stale one is removed when `cleanup` is set.
 static NSDictionary *loadHint(NSString *bootID, BOOL cleanup) {
     NSData *data = [NSData dataWithContentsOfFile:hintPath()];
@@ -249,9 +251,9 @@ static int disconnectVerb(NSDictionary *profile, NSArray *displays, NSString *bo
 
 static int reconnectVerb(NSDictionary *profile, NSArray *displays, NSString *bootID) {
     NSDictionary *hint = loadHint(bootID, YES);
-    if (hint && ![hint[@"profile"] isEqual:profile[@"id"]]) hint = nil;
+    if (!hintIsFor(hint, profile)) hint = nil; // it may name another monitor: leave its file alone
     if (onlineDisplay(displays, profile)) {
-        removeHint();
+        if (hint) removeHint();
         printLine(resultFor(profile, @"connected", onlineDisplay(displays, profile)[@"id"], NO)); return 0;
     }
     NSArray *list = candidates(displays, hint);
@@ -275,11 +277,11 @@ static int reconnectVerb(NSDictionary *profile, NSArray *displays, NSString *boo
                 out[@"wasMain"] = @(wasMain); out[@"isMain"] = @(flag(back, @"main", NO));
                 if (wasMain && !flag(back, @"main", NO)) out[@"warning"] = @"The display was the main display before; macOS did not restore that. Check System Settings > Displays.";
             }
-            removeHint();
+            if (hint) removeHint();
             printLine(out); return 0;
         }
     }
-    if (hint) return fail(ExitTimeout, @"The display did not come back. Next: run reconnect-all, then replug the cable once, then log out or restart.");
+    if (hint) return fail(ExitTimeout, @"The display did not come back. If it is not connected to this Mac right now, there is nothing to reconnect. Otherwise replug its cable once, then log out or restart.");
     return fail(ExitNone, @"That monitor is not online and no disconnected display was found.");
 }
 
@@ -303,7 +305,7 @@ static int reconnectAllVerb(NSArray *displays, NSString *bootID) {
         if (online) [back addObject:candidate];
     }
     if (back.count) removeHint();
-    else if (hint) return fail(ExitTimeout, @"The display did not come back. Next: run reconnect-all, then replug the cable once, then log out or restart.");
+    else if (hint) return fail(ExitTimeout, @"The display did not come back. If it is not connected to this Mac right now, there is nothing to reconnect. Otherwise replug its cable once, then log out or restart.");
     printLine(@{@"changed": @(back.count > 0), @"reconnected": back});
     return 0;
 }
@@ -313,7 +315,7 @@ static int statusVerb(NSDictionary *profile, NSArray *displays, NSString *bootID
     NSDictionary *online = onlineDisplay(displays, profile);
     NSString *state = @"absent";
     NSNumber *displayID = nil;
-    if (online) { state = @"connected"; displayID = online[@"id"]; if (hint) removeHint(); }
+    if (online) { state = @"connected"; displayID = online[@"id"]; if (hintIsFor(hint, profile)) removeHint(); }
     else if (hint && [hint[@"profile"] isEqual:profile[@"id"]]) { state = @"disconnected"; displayID = hint[@"displayID"]; }
     printLine(resultFor(profile, state, displayID, NO));
     return expected ? ([state isEqual:@(expected)] ? 0 : 1) : 0;
@@ -357,12 +359,17 @@ BOOL disconnectedInfo(NSArray *profiles, NSDictionary **output, int *exitCode) {
     NSString *bootID = nil;
     NSArray *displays = snapshotDisplays(&bootID);
     NSDictionary *hint = loadHint(bootID, NO);
-    NSDictionary *profile = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
-    if (!profile || !displays || onlineDisplay(displays, profile)) return NO;
-    if (supportedCount(profiles, displays, hint) > 1) {
-        *exitCode = fail(ExitAmbiguous, @"Multiple supported monitors are connected. This version supports one at a time.");
-        return NO;
+    // The hint can name a monitor that is no longer connected. A supported monitor that is online now is the one to control; the hint
+    // stays on disk so the disconnected one can still be reconnected when it is the only one again.
+    NSUInteger online = displays ? supportedCount(profiles, displays, nil) : 0;
+    if (online && gDisplayOptions.snapshotPath) { // tests: answer from the snapshot, never from the real monitor
+        if (online > 1) { *exitCode = fail(ExitAmbiguous, @"Multiple supported monitors are connected. This version supports one at a time."); return NO; }
+        for (NSDictionary *p in profiles) if (onlineDisplay(displays, p))
+            *output = @{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"connected"};
+        return YES;
     }
+    NSDictionary *profile = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
+    if (!profile || !displays || online) return NO; // several online monitors: the DDC lookup refuses them (exit 6)
     *output = @{@"profile": profile[@"id"], @"model": profile[@"name"], @"input": [NSNull null], @"connection": @"disconnected"};
     return YES;
 }

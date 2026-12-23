@@ -1,4 +1,4 @@
-"""Display disconnect policy (F1-F13). Runs the built helper with --snapshot fixtures (which implies a dry run):
+"""Display disconnect policy (F1-F18). Runs the built helper with --snapshot fixtures (which implies a dry run):
 the private display call is never reached and no real display is touched.
 
 DDC_BRIDGE=/path/to/ddc-bridge selects a prebuilt helper; otherwise the test compiles one into a temp folder.
@@ -173,6 +173,32 @@ class DisplayPolicyTests(unittest.TestCase):
         code, out, _ = self.run_verb('f7_pg_absent_with_a6', 'info')
         self.assertEqual((code, out['connection'], out['input']), (0, 'disconnected', None))
         self.assertEqual(out['profile'], PG)
+
+    # F15-F18: one monitor was disconnected in software, then the Mac is connected to a different supported monitor, same boot session.
+    def test_f15_info_uses_the_other_monitor_when_the_hinted_one_is_away(self):
+        self.hint()
+        code, out, err = self.run_verb('f5b_pa_online_pg_hinted', 'info')
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out['profile'], out['connection']), ('asus-pa329cv', 'connected'))
+        self.assertTrue(self.hint_exists())  # still needed to reconnect the first monitor later
+
+    def test_f16_status_of_another_monitor_keeps_the_hint(self):
+        self.hint()
+        code, out, _ = self.run_verb('f5b_pa_online_pg_hinted', 'status', 'asus-pa329cv')
+        self.assertEqual((code, out['state']), (0, 'connected'))
+        self.assertTrue(self.hint_exists())
+        self.assertEqual(self.run_verb('f5b_pa_online_pg_hinted', 'status', PG)[1]['state'], 'disconnected')
+
+    def test_f17_status_removes_its_own_stale_hint(self):
+        self.hint()
+        self.assertEqual(self.run_verb('f9_pg_online', 'status', PG)[1]['state'], 'connected')
+        self.assertFalse(self.hint_exists())
+
+    def test_f18_info_with_two_online_monitors_stays_ambiguous(self):
+        self.hint()
+        self.assertEqual(self.run_verb('f5_two_supported', 'info')[0], 6)
+        (self.state / 'disconnected.json').unlink()
+        self.assertEqual(self.run_verb('f5_two_supported', 'info')[0], 6)
 
     def test_dry_run_leaves_no_hint(self):
         self.run_verb('f2_builtin_pg', 'disconnect', PG)

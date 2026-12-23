@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+- Fix: after Disconnect Display, a different supported monitor connected later was reported as "No supported monitor available" until a restart. The monitor that is online is now used; the disconnected one can still be reconnected later.
+- Fix: `status` for one monitor no longer deletes the record that another monitor is disconnected.
+- Clearer message when a display does not come back because it is not connected to this Mac.
+
 ## 1.5
 
 - Add **Disconnect Display** / **Reconnect Display** for profiles with `"disconnect": true` (currently the PG42UQ). macOS then treats the monitor as unplugged and the monitor goes to standby, without unplugging the cable. The change lasts for the login session.

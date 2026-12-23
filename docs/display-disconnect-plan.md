@@ -74,7 +74,8 @@ Last resort seen in reports: `sudo killall -HUP WindowServer` (ends the session)
 - **`DDCBridge.m` (helper) gets all of it**; `main.swift` stays UI only. New verbs beside `list | info | controls | set`.
   Matching stays manufacturer + productID from `monitors.json`: the profile maps to a `CGDirectDisplayID` by
   `CGDisplayVendorNumber` (EDID id of `AUS` = 1715) and `CGDisplayModelNumber` (17120). Never the serial.
-- **Ambiguous rule unchanged:** two supported displays present (online or soft-disconnected) -> exit 6, no command.
+- **Ambiguous rule:** two supported displays online -> exit 6, no command. `disconnect` also counts a soft-disconnected one.
+  `info` does not since 1.5.1: the hinted monitor may no longer be connected, so the one that is online wins (F15 to F18).
   Only `reconnect` / `reconnect-all` stay allowed then: they are the way out and touch only displays that are not online.
 - **`monitors.json`:** optional `"disconnect": true` per profile, schema stays 1. Set for PG42UQ only after L1-L7,
   with the evidence in `verification`. PA329CV (USB-C) stays without it. `validate_profiles.py` accepts only a real boolean.
