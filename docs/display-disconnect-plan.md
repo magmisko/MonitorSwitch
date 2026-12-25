@@ -1,11 +1,10 @@
-# Plan: software Disconnect / Reconnect Display (MonitorSwitch 1.5)
+# Design: software Disconnect / Reconnect Display (since 1.5)
 
-Status: PLAN ONLY, 2026-12-06. Nothing built, run or measured for this plan. Needs the owner's go before any code.
-Anything not proven on the owner's hardware is marked **(unverified)**.
+Anything not proven on hardware is marked **(unverified)**. Live results: `Tests/Results/1.5-disconnect.md`.
 
 ## Why
 
-A PG42UQ that is switched off but cabled stays Online for macOS, so night screen tests put windows on a dark panel.
+A PG42UQ that is switched off but cabled stays Online for macOS, so windows can open on a dark panel.
 Measured 2026-12-06: `ddc-bridge set asus-pg42uq input 83` succeeded, yet `system_profiler SPDisplaysDataType` still
 listed it Online at 3, 6 and 10 s. DDC cannot remove a display from macOS; a DDC power write would not either and is
 forbidden by AGENTS.md. Goal: macOS treats the monitor as unplugged, the monitor loses signal and goes to standby,
@@ -21,7 +20,7 @@ CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
 
 - **Symbol exists here:** static export list on this Mac (MacBook Pro M4 Max, macOS 26.6.2 / 25G83): CoreGraphics
   re-exports `CGSConfigureDisplayEnabled` -> SkyLight `SLSConfigureDisplayEnabled`; `CGSGetDisplayList` likewise.
-  That it *works* for the PG42UQ on this Mac is **(unverified)** until step 1 below.
+  It works for the PG42UQ on this Mac (see Measurements).
 - **Who uses it** (all inside Begin/Complete):
   [displayplacer](https://github.com/jakehilborn/displayplacer/blob/master/src/DisplayPlacer.c) (`.permanently`),
   [MacDisplayTool](https://github.com/laosb/MacDisplayTool) (`.permanently`),
@@ -55,19 +54,19 @@ CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
 | --- | --- | --- |
 | App or helper crashes / is quit | Nothing changes: the state lives in WindowServer, the helper is short-lived. Any later `reconnect` works without stored state. | L6 |
 | Mac sleeps and wakes | **Measured (L7a, 2026-12-06): full sleep and wake does NOT bring the display back**; `reconnect` was needed. MonitorSwitch does not re-disconnect (no observers, no polling); the caller holds `caffeinate` and re-checks. Display-only sleep: **(unverified)** | L4 |
-| Logout / reboot | Display returns (ForSession). **(unverified)** | L7c/d, owner's choice |
+| Logout / reboot | Display returns (ForSession). **(unverified)** | not run |
 | Cable unplug / replug | Usually returns, possibly with a new ID; some reports needed another port. **(unverified)** | L7b |
 | PG42UQ is the main display | Menu bar and windows move to another display as on a real unplug; on reconnect macOS restores its saved arrangement **(unverified)**. Output reports `wasMain`; main/origin are compared after reconnect and a mismatch is printed, not silently accepted. | L5 |
-| It is the only external display | Allowed only if another real display stays active (built-in with lid open). See open question 2. | F2 |
+| It is the only external display | Allowed only if another real display stays active (built-in with lid open). | F2 |
 | No other real active display would remain (clamshell, desktop Mac, only a mirror of it, only AirPlay/Sidecar/stand-in) | **Refused**, exit 8, no call made. | F3, F4, F11 |
 | Target is the built-in display | Refused (never in the catalog; guarded anyway). | F12 |
 
-Rescue without the menu app, in the order the owner uses them (built-in and A6PLUS stay lit, so a screen is always there):
+Rescue without the menu app, in this order (another display always stays lit):
 1. Terminal: `/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge reconnect-all`
-2. Replug the DisplayPort cable once (a rescue, not a nightly habit).
+2. Replug the cable once **(unverified)**.
 3. Log out or restart.
-(Sleep and wake was step 2 in the plan; measured L7a: it does not restore the display, so it is removed.)
-Last resort seen in reports: `sudo killall -HUP WindowServer` (ends the session). Each of 1-3 is tried in L7.
+Sleep and wake does not restore the display (measured, L7a).
+Last resort seen in reports: `sudo killall -HUP WindowServer` (ends the session).
 
 ## 3. Impact on the app
 
@@ -122,55 +121,21 @@ ddc-bridge reconnect-all
 | 10 | Call accepted but the state was not reached in time |
 | 11 | Another display change is in progress |
 
-Caller contract (MK Studio night script, its own change in its own repo): inside its `mklock measure`, never while an
-app is live; `disconnect` (0 or 3 = go on, anything else = stop before the probes); set the `trap` that runs
-`reconnect PROFILE || reconnect-all`; then check independently that `system_profiler SPDisplaysDataType` no longer
-names the monitor; check again at the end, and grade the screen probes UNGRADED if it came back mid-run. A `trap`
-does not run on SIGKILL: the morning fix is then the menu's Reconnect Display.
+## 5. Tests
 
-## 5. Proof
-
-**Fail first, no hardware** (`Tests/test_display_policy.py` runs the built helper with `--dry-run` on JSON display
+**No hardware needed** (`Tests/test_display_policy.py` runs the built helper with `--dry-run` on JSON display
 snapshots in `Tests/fixtures/`; the private call is never reached): F1 built-in + PG42UQ main + A6PLUS -> allow,
 `wasMain`; F2 built-in + PG42UQ -> allow; F3 PG42UQ alone -> 8; F4 only its mirror remains -> 8; F5 two supported
 -> 6; F6 none -> 3; F7 hint + not online -> `disconnect` no-op, `reconnect` candidates in order; F8 hint from another
 boot -> ignored and removed; F9 online + stale hint -> no-op, hint removed; F10 wrong profile id -> 3; F11 only a
 virtual display remains -> 8; F12 built-in as target -> 8; F13 `AUS` -> 1715. Mutants that must turn them red: drop
 the remaining-display check (F3, F4, F11), ignore the boot id (F8), drop the ambiguity check (F5).
-`Tests/test_profiles.py`: `"disconnect": "yes"` and `1` rejected. CI gains a macOS job that builds ad hoc and runs these.
+`Tests/test_profiles.py`: `"disconnect": "yes"` and `1` rejected.
 
-**Live, owner present, on his word, under `mklock measure`, no app live, `caffeinate -d`, on the Developer ID
-candidate in `dist/` (not installed):** L1 `status`, `disconnect --dry-run`. L2 `disconnect`: exit 0, time, gone from
-`system_profiler` at 3/6/10 s, owner confirms standby. L3 repeat -> `changed:false`. L4 10 min idle and one
-`pmset displaysleepnow` + wake: still gone? L5 `reconnect`: time, main display, windows, arrangement, DDC `info`
-reads input 15. L6 disconnect, delete the hint, `reconnect` from a fresh process. L7 rescue a) sleep/wake b) one
-replug c) logout d) reboot (c/d on the owner's choice). L8 menu path by hand; a mutant build with a misspelled symbol
-must show the alert (exit 9), proving no silent failure. L9 the five PERFORMANCE.md states, still pending from 1.4.
+**Unverified:** PA329CV and any USB-C or HDMI link, M1-M3 Macs, macOS 14/15/27, several hours disconnected,
+coexistence with BetterDisplay/Lunar, replug, logout and reboot.
 
-**Evidence:** `Tests/Results/1.5-disconnect.md`: exact build (version, commit, cdhash), Mac, macOS build, cable,
-per step the command, exit code, JSON, seconds, online IDs with vendor/model, the owner's observation. No serials:
-`system_profiler` output is reduced to name + Online. Raw logs in `$TMPDIR`, deleted after.
-
-**Stays unverified after this:** PA329CV and any USB-C or HDMI link, M1-M3 Macs, macOS 14/15/27, a full 8 h night
-(the first real one is the test), coexistence with BetterDisplay/Lunar, and any of L7 that was skipped.
-
-## 6. Order of work
-
-1. Owner's go on this plan and the open questions.
-2. **Spike first:** a throwaway script in `$TMPDIR` runs L2, L5, L6 and L7a with the owner present. If disconnect
-   or reconnect fails on this Mac, stop: no feature (fallbacks: BetterDisplay's CLI in the night script, or the
-   probes pin their windows to the A6PLUS).
-3. Fixtures and tests, red first. 4. Helper verbs. 5. Menu and `Bridge.run`. 6. README (new private API, verified
-   models and macOS versions, rescue list), AGENTS.md, CONTRIBUTING.md, CHANGELOG 1.5.
-7. `bash build.sh` (MK Locks, background priority), tests, live L1-L9 on the signed candidate.
-8. **1.4 first:** `build/release/MonitorSwitch.app` is the 1.4 Developer ID build, stapled (checked 2026-12-06,
-   same signing time as the installed one). Zip it with `ditto`, publish GitHub release `v1.4` at `f15cffb`.
-   That zip is also the rollback: confirm it opens before touching `/Applications`.
-9. 1.5: version 1.5 / build 6 in `build.sh`, `SIGNING_IDENTITY` build, `notarize.sh`, staple, `spctl`.
-   Owner quits the running app himself; install; `--diagnose`; one disconnect/reconnect on the installed build.
-10. `gitleaks git --log-opts="origin/main..HEAD" --redact`, push, tag `v1.5`, GitHub release with zip and SHA-256.
-
-## 7. Risks
+## 6. Risks
 
 - **Private API in a public app:** fine outside the App Store. Notarization does not review API use, the app already
   ships private IOAVService, BetterDisplay and Lunar ship this feature notarized. No entitlement or permission
@@ -180,24 +145,15 @@ per step the command, exit code, JSON, seconds, online IDs with vendor/model, th
 - **No silent failure:** every non-zero exit reaches `showError` with the helper's sentence; a refusal says why;
   a failed reconnect names the next rescue step.
 - **A public user ends up dark:** the remaining-display refusal, ForSession, `reconnect-all`, replug.
-- **Display returns by itself mid-night:** not fought by the app; the caller's end check catches it.
+- **Display returns by itself:** not fought by the app; a calling script should check `status` again at its end.
 - **Sweep in `reconnect`** may also enable a display another tool disabled; only reached when the hint fails.
 
-## Open questions for the owner
-
-1. Go for the spike (screen goes dark for minutes), and when?
-2. May the only external display be disconnected when the built-in stays lit, or must one external always remain?
-3. L7: also test logout and reboot, or accept them as unverified?
-4. Publish 1.4 on GitHub first (recommended), or go straight from 1.3 to 1.5?
-5. `"disconnect": true` per verified profile (recommended), or offer it for every profiled monitor?
-6. Ship in public 1.5, or keep CLI-only / unlisted until a few real nights have passed?
-
-## Spike result (2026-12-06, owner present, under `mklock measure`, `caffeinate -d -i`)
+## Measurements (2026-12-06)
 
 Mac: MacBook Pro M4 Max, macOS 26.6.2 (25G83). Displays: PG42UQ (CG id 5, vendor 1715, model 17120, main),
 built-in (id 1), A6PLUS (id 3). Throwaway C tool in `$TMPDIR`: `dlsym` of `CGSConfigureDisplayEnabled`, inside
 `CGBeginDisplayConfiguration` / `CGCompleteDisplayConfiguration(.., kCGConfigureForSession)`; refuses when no other
-active non-mirror display remains. Two disconnect cycles in total, no more (owner's wish: spare the monitor).
+active non-mirror display remains. Two disconnect cycles in total.
 
 | Step | Result |
 | --- | --- |
@@ -206,5 +162,5 @@ active non-mirror display remains. Two disconnect cycles in total, no more (owne
 | L6 reconnect from a fresh process, no id | sweep 1-32 minus online ids: `enable` accepted **only for id 5** (all others returned an error), back after **1.49 s**, main again |
 
 Confirmed: the call works for the PG42UQ on this Mac; the vendor number of `AUS` is 1715; the sweep touches only the
-disabled display. Answers open question "does `CGSGetDisplayList` matter": not needed, the sweep is enough.
-Still unverified: monitor standby (owner's eye), replug, logout, reboot.
+disabled display. `CGSGetDisplayList` is not needed, the sweep is enough.
+Still unverified: monitor standby, replug, logout, reboot.
