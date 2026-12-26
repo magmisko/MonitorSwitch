@@ -64,7 +64,7 @@ final class HDMIControl {
     private var waitingFor: [String: String] = [:]    // device id -> the chosen app that holds its change back
     private struct Click { let id: String, wanted: HDMILevel }
     private var clicks: [Click] = []
-    private var current: Click?                       // the click being worked on
+    private var current: Click?                       // the change being worked on, a click or an automatic one, until its result is read
     private var ensures: [String] = []
     private var busy = false                          // a helper runs
     private enum Read: Int, Comparable {
@@ -166,12 +166,17 @@ final class HDMIControl {
             done(code, output, result?.modeRestored == false ? result?.mode : nil)
         }
     }
+    // The state after a change, before anything else is shown or done. It also answers the events that the change itself caused.
+    private func readBack(_ then: @escaping () -> Void) {
+        let kind = max(nextRead, .look); nextRead = .none
+        status { self.act(kind); then() }  // an alert comes last: it may stay open for long
+    }
     private func ensure(_ id: String) {
         guard let choice = store.choices[id], !readOnly else { pump(); return }
-        busy = true; waitingFor[id] = nil
+        busy = true; waitingFor[id] = nil; current = Click(id: id, wanted: choice.limit)
         change("ensure", id, choice.name, choice.limit, choice.mode) { _, _, lost in
             if let lost { self.store.choices[id]?.instead = lost }
-            self.nextRead = max(self.nextRead, .look); self.finish()
+            self.readBack {}
         }
     }
     // A click reads the state first: whether anything changes, and whether to ask, must not rest on an old one. The choice is stored
@@ -193,10 +198,11 @@ final class HDMIControl {
             self.observe(!self.store.choices.isEmpty)
             if runs { self.act(.look); return }
             self.change("limit", id, name, wanted, mode) { code, message, lost in
-                self.nextRead = max(self.nextRead, .look); self.finish()  // before an alert: it may stay open for long
-                if code != 0 { self.showError("Could not set \(name) to \(wanted.name)", message) }
-                else if let lost, let mode {
-                    self.showError("\(name) now runs at \(lost.text)", "\(mode.text) could not be put back. You can choose another resolution in System Settings.")
+                self.readBack {
+                    if code != 0 { self.showError("Could not set \(name) to \(wanted.name)", message) }
+                    else if let lost, let mode {
+                        self.showError("\(name) now runs at \(lost.text)", "\(mode.text) could not be put back. You can choose another resolution in System Settings.")
+                    }
                 }
             }
         }

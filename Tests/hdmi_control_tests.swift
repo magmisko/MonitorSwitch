@@ -246,4 +246,10 @@ test("C47 a device that cannot be read, or is there twice, offers no version") {
 test("C48 the order of the devices does not depend on the helper") {
     let r = Rig(); r.devices.reverse(); r.control.start(); equal(r.control.view.rows.map(\.id), ["CARD", "TV"]); r.calls = []; r.control.look(); equal(r.verbs, ["status"])
 }
+test("C49 after a change the row says switching until the new state is read, with no false warning") {
+    let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.release(); r.release(); equal(r.verbs, ["status", "status", "limit", "status"])
+    check(r.row().working, "working"); equal(r.row().selected, .v20); equal(r.row().problem, nil); check(!r.control.view.badge, "no badge"); r.drain(); equal(r.row().selected, .v20); check(!r.row().working, "done")
+    let a = Rig(); a.chose("CARD", .v20); a.auto = false; a.control.start(); a.release(); equal(a.verbs, ["status", "ensure"]); check(a.row().working, "automatic"); check(!a.control.view.badge, "no badge while it works")
+    a.release(); check(a.row().working, "until read"); check(!a.control.view.badge, "no badge"); a.drain(); check(!a.row().working, "done"); check(!a.control.view.badge, "no badge")
+}
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

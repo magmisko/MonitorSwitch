@@ -69,7 +69,7 @@ Frames are counted by the card at 10-bit YUV, in the display mode the Mac report
 | Up to 2.1 without a replug, helper | 9.4 to 10.3 s, 5 of 5, with the resolution put back |
 | Link after the way up to 2.1 | FRL rate 0: the training of the 2.1 link failed (an explicit retrain ends with an error after 7 s) and macOS fell back; 359 of 359 frames at 2160p60 |
 
-One earlier attempt to go up with a test tool stayed dark for the 12 s it watched; choosing 2.0 brought the display back in 2 s. It was not seen again in 11 further attempts.
+One earlier attempt to go up with a test tool stayed dark for the 12 s it watched; choosing 2.0 brought the display back in 2 s. It was not seen again in 12 further attempts.
 
 **(Unverified):** a real 2.1 link after the way up, on a device that can hold one; any device other than the DeckLink; adapters and hubs; replug, display sleep, system
 sleep, restart, mirroring, HDR, audio; whether the other displays blink; other Macs and macOS versions.
