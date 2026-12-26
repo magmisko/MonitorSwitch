@@ -234,7 +234,7 @@ static int runStrip(const char *inPath, const char *outPath, Level limit) {
 // Every path is testable with --snapshot (no private call, no hint written).
 
 static const unsigned kBlackmagic = 2468;            // EDID manufacturer BMD: its first choice is a mode no card captures
-static const int kApplyDeadline = 20;                // the helper exits within 21 s even if a call hangs
+static const int kApplyDeadline = 32;                // the helper exits within 33 s even if a call hangs
 static const int kGuardWindow = 60, kGuardLimit = 3; // loop guard: 3 applies in 60 s, the 4th is refused
 static const double kRefreshTolerance = 0.02;        // 59.94 is never taken for 60
 
@@ -527,9 +527,13 @@ static NSArray<HDMIDevice *> *findDevices(NSArray *services, NSArray *displays, 
         device.problem = code ? why : nil; device.hint = hint;
         device.level = device.native = code ? kLevelNone : parsed.level;
         // macOS returns the injected EDID byte for byte (measured), so another device of the same model is never taken for ours.
-        if (!code && [hint[@"edidSHA256"] isEqual:edidDigest(device.edid)]) {
-            device.limit = levelNamed(hint[@"limit"]); device.pending = flagOf(hint, @"modePending");
-            NSData *original = undoneEDID(device.edid, dictionaryIn(hint[@"undo"]));
+        // After a change that macOS did not take, the EDID before it is still in use: `previous` describes that one.
+        NSDictionary *record = nil, *previous = dictionaryIn(hint[@"previous"]);
+        if (!code && [hint[@"edidSHA256"] isEqual:edidDigest(device.edid)]) { record = hint; device.pending = flagOf(hint, @"modePending"); }
+        else if (!code && [previous[@"edidSHA256"] isEqual:edidDigest(device.edid)]) record = previous;
+        if (record) {
+            device.limit = levelNamed(record[@"limit"]);
+            NSData *original = undoneEDID(device.edid, dictionaryIn(record[@"undo"]));
             if (original) { device.original = original; parseEDID(original.bytes, original.length, &parsed, &why); device.native = parsed.level; }
         }
         device.display = screens.firstObject; device.ambiguous = screens.count > 1;
@@ -641,7 +645,7 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     BOOL modeWork = willApply || device.pending;
     NSArray *remaining = remainingWithout(&ctx, device), *recent = recentApplies(device.hint, ctx.now);
     if (willApply && !remaining.count) return refuse(kExitRefused, kNothingRemains);
-    if (willApply && recent.count >= kGuardLimit) return refuse(kExitLooping, @"The HDMI version could not be kept. Replug the HDMI cable.");
+    if (ensure && willApply && recent.count >= kGuardLimit) return refuse(kExitLooping, @"The HDMI version could not be kept. Replug the HDMI cable.");
 
     NSMutableDictionary *out = [@{@"state": state, @"limit": levelName(limit), @"willApply": @(willApply), @"modeToSet": [NSNull null],
                                   @"displayID": device.display[@"id"] ?: [NSNull null], @"remaining": remaining, @"changed": @NO, @"edidSHA256": edidDigest(target)} mutableCopy];
@@ -663,17 +667,21 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     NSDictionary *screen = device.display;
     if (willApply) {
         // The hint comes first: without it the limit could not be recognised later and the loop guard would have no memory.
+        NSMutableDictionary *previous = [@{@"edidSHA256": edidDigest(device.edid), @"undo": undoFor(device.original, device.edid)} mutableCopy];
+        if (device.limit) previous[@"limit"] = levelName(device.limit);
+        hint[@"previous"] = previous;
         hint[@"limit"] = limited ? levelName(limit) : nil; hint[@"undo"] = undoFor(device.original, target);
         hint[@"edidSHA256"] = edidDigest(target); hint[@"modePending"] = @YES;
-        hint[@"applies"] = [recent arrayByAddingObject:@((long long)ctx.now)];
+        hint[@"applies"] = ensure ? [recent arrayByAddingObject:@((long long)ctx.now)] : recent; // a click is no loop
         if (!writeHint(ctx.bootID, identifier, hint)) return refuse(kExitNoCall, @"MonitorSwitch could not save its state, so nothing was changed. Check the free disk space.");
         IOReturn result = avSetVirtualEDID((__bridge CFTypeRef)device.service[@"av"], 1, (__bridge CFDataRef)target);
         if (result != kIOReturnSuccess) {
             writeHint(ctx.bootID, identifier, device.hint); // an earlier limit is still in force
             return refuse(kExitNoCall, [NSString stringWithFormat:@"macOS refused the HDMI change (error 0x%x).", result]);
         }
-        // The rest of the deadline belongs to the check of the limit (2 s), the last mode (4 + 2 s) and the capture mode (1 s).
-        if (!(screen = waitForDisplayBack(device, 3.0, kApplyDeadline - 10))) return refuse(kExitTimeout, kDidNotComeBack);
+        // The way up held the call itself for 7 s (measured). The rest of the deadline belongs to the check of the EDID (2 s), the last
+        // mode (4 + 2 s) and the capture mode (1 s).
+        if (!(screen = waitForDisplayBack(device, 3.0, kApplyDeadline - 18))) return refuse(kExitTimeout, kDidNotComeBack);
         if (!displayWaitUntil(^BOOL(NSArray *now) {
             for (HDMIDevice *d in findDevices(loadServices(nil), now, loadHints(ctx.bootID))) if ([d.identifier isEqual:identifier]) return [d.edid isEqual:target];
             return NO;

@@ -7,7 +7,7 @@
 - Add the **HDMI version** to Controls: HDMI 2.1, 2.0 or 1.4 for each connected HDMI device, as if you used a cable of that version, in both directions and without touching the cable. It helps devices that announce HDMI 2.1 but cannot use it, such as a DeckLink 8K Pro G2 connected straight to a MacBook. Resolutions stay in System Settings. The choice is restored after a display change, a wake and at app start, only when it was lost.
 - Add **Keep HDMI Unchanged While Running**: choose the apps that must not be interrupted by an HDMI change.
 - Add **Start at Login**.
-- Add the helper verbs `hdmi status`, `hdmi limit`, `hdmi ensure` and the file-only `hdmi strip`. `limit` and `ensure` do nothing while the version is in use; a fourth apply within 60 s is refused (exit 13).
+- Add the helper verbs `hdmi status`, `hdmi limit`, `hdmi ensure` and the file-only `hdmi strip`. `limit` and `ensure` do nothing while the version is in use; a fourth automatic apply within 60 s is refused (exit 13).
 - Fix: Disconnect Display no longer counts a Blackmagic capture input as a screen that stays lit (it was possible to leave only the capture card).
 
 ## 1.5.1

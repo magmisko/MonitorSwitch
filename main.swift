@@ -14,7 +14,7 @@ struct MonitorProfile: Decodable {
     var hdmiID: String { String(format: "%@-%04X", manufacturer, productID) }  // as `hdmi status` names a device
 }
 struct Catalog: Decodable { let schemaVersion: Int; let monitors: [MonitorProfile] }
-struct MonitorInfo: Decodable { let profile: String; let input: Int?; let connection: String; let ambiguous: Bool }
+struct MonitorInfo: Decodable { let profile: String; var input: Int?; let connection: String; let ambiguous: Bool }
 struct MonitorList: Decodable { let monitors: [MonitorInfo] }
 struct ControlValue: Decodable {
     let available: Bool
@@ -24,6 +24,7 @@ struct ControlValue: Decodable {
 
 struct Bridge {
     static let displayTimeout = 25.0
+    static let hdmiTimeout = 35.0  // longer than the helper's own deadline
     static let displayTimeoutHelp = "The display change is taking too long. Try Reconnect Displays, then replug the cable once."
     static let hdmiStatusTimeoutHelp = "The HDMI state could not be read in time."
     static let hdmiTimeoutHelp = "The HDMI change is taking too long. Replug the HDMI cable once."
@@ -169,7 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
     private let printsMenu = CommandLine.arguments.contains("--print-menu")
     private var profiles: [MonitorProfile] = []
-    private var monitors: [MonitorInfo] = []         // connected monitors with a profile
+    private var monitors: [MonitorInfo] = []         // connected monitors with a profile, in the order of the catalog
+    private var menuIsOpen = false, readAgain = false
     private var statusText = "Detecting monitors…"   // shown instead of monitors while there is none
     private var activity: [String: String] = [:]     // profile id -> "Switching…" and the like
     private var connectionBusy = false
@@ -229,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hdmi.run = { [weak self] arguments, done in
             self?.worker.async {
                 let reads = arguments.last == "status"
-                let result = Bridge.run(arguments, timeout: reads ? 5 : Bridge.displayTimeout, timeoutHelp: reads ? Bridge.hdmiStatusTimeoutHelp : Bridge.hdmiTimeoutHelp)
+                let result = Bridge.run(arguments, timeout: reads ? 5 : Bridge.hdmiTimeout, timeoutHelp: reads ? Bridge.hdmiStatusTimeoutHelp : Bridge.hdmiTimeoutHelp)
                 DispatchQueue.main.async { done(result.0, Bridge.message(result.1)) }
             }
         }
@@ -348,10 +350,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hdmiOnly = shownHDMI.rows.filter { row in !monitors.contains { info in profiles.first { $0.id == info.profile }?.hdmiID == row.id } }
         func versions(_ id: String?) -> [String] { shownHDMI.rows.first { $0.id == id }.map { [$0.id] + $0.options.map(\.rawValue) } ?? [] }
         let wanted = monitors.map { info in [info.profile, info.connection, String(info.ambiguous)] + versions(profiles.first { $0.id == info.profile }?.hdmiID) }
-            + hdmiOnly.map { ["", $0.name] + versions($0.id) } + [[monitors.isEmpty ? statusText : "", String(shownHDMI.rows.isEmpty)]]
-        if wanted != shape || menu.items.isEmpty { shape = wanted; buildMenu(hdmiOnly) }
+            + hdmiOnly.map { ["", $0.name] + versions($0.id) } + [[monitors.isEmpty ? statusText : "", String(offersWaitApps)]]
+        // Under an open menu nothing moves: a click must not land on another monitor. The new list is there at the next opening.
+        if menu.items.isEmpty || (wanted != shape && (!menuIsOpen || sections.isEmpty)) { shape = wanted; buildMenu(hdmiOnly) }
         updateMenu()
     }
+    private var offersWaitApps: Bool { !shownHDMI.rows.isEmpty || !shownHDMI.waitApps.isEmpty }
     private func buildMenu(_ hdmiOnly: [HDMIRow]) {
         for entry in settingsMenu.items + menu.items { entry.submenu = nil }
         menu.removeAllItems(); settingsMenu.removeAllItems(); sections = []
@@ -388,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addVersions(row, to: section); finish(section)
         }
         settingsMenu.addItem(loginItem)
-        if !shownHDMI.rows.isEmpty {
+        if offersWaitApps {
             let wait = NSMenuItem(title: waitMenu.title, action: nil, keyEquivalent: ""); wait.submenu = waitMenu; settingsMenu.addItem(wait)
         }
         settingsMenu.addItem(item("About MonitorSwitch…", #selector(about)))
@@ -415,12 +419,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
     }
+    private func monitorState(_ info: MonitorInfo?, _ profile: MonitorProfile) -> String? {
+        guard let info else { return "not connected" }
+        if info.connection == "disconnected" { return "disconnected" }
+        if info.ambiguous { return "two of this model, leave one connected" }
+        guard let input = info.input else { return "input unknown" }
+        return profile.ports.contains { $0.code == input } ? nil : "input \(input)"
+    }
     private func updateMenu() {
         for section in sections {
             let row = shownHDMI.rows.first { $0.id == section.hdmiID }
             if let profile = section.profile {
                 let info = monitors.first { $0.profile == profile.id }
-                let state = activity[profile.id] ?? (info?.connection == "disconnected" ? "disconnected" : info?.ambiguous == true ? "two of this model, leave one connected" : info?.input == nil ? "input unknown" : nil)
+                let state = activity[profile.id] ?? (row?.working == true ? "switching…" : monitorState(info, profile))
                 section.show(profile.name + (state.map { " · \($0)" } ?? ""))
                 for (port, entry) in zip(profile.ports, section.ports) { entry.title = displayName(port, in: profile); entry.state = info?.input == port.code ? .on : .off }
             }
@@ -436,19 +447,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ opening: NSMenu) {
-        if opening === menu { loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off; refreshMonitors(); hdmi.refresh() }
+        if opening === menu { menuIsOpen = true; loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off; refreshMonitors(); hdmi.refresh() }
         else if let section = sections.first(where: { $0.controls === opening }) { refreshControls(section) }
     }
+    func menuDidClose(_ closing: NSMenu) {
+        guard closing === menu else { return }
+        menuIsOpen = false
+        DispatchQueue.main.async { if !self.menuIsOpen { self.showMenu() } }  // after the action of the clicked row
+    }
+    // A monitor came or went: the list and the shortcuts must be right before the next click.
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        guard !printsMenu else { return }
+        refreshMonitors(); hdmi.look()
+    }
     private func refreshMonitors() {
-        guard !readingMonitor else { return }
+        guard !readingMonitor else { readAgain = true; return }
         readingMonitor = true
         worker.async {
             let result = Bridge.run(["info"], timeout: 12)  // several monitors are read one after the other
             let list = result.0 == 0 ? try? JSONDecoder().decode(MonitorList.self, from: result.1) : nil
             DispatchQueue.main.async {
                 self.readingMonitor = false
-                self.monitors = (list?.monitors ?? []).filter { info in self.profiles.contains { $0.id == info.profile } }
-                self.statusText = "No supported monitor available"
+                if let list { self.monitors = self.profiles.compactMap { profile in list.monitors.first { $0.profile == profile.id } } }
+                else if result.0 == 3 { self.monitors = [] }
+                else { for i in self.monitors.indices { self.monitors[i].input = nil } }  // not read: "input unknown", the list stays
+                self.statusText = list != nil || result.0 == 3 ? "No supported monitor available" : "The monitors could not be read"
+                if self.readAgain { self.readAgain = false; self.refreshMonitors() }
                 self.showMenu()
                 if CommandLine.arguments.contains("--settings"), self.namesWindow == nil, let first = self.monitors.first { self.openNames(first.profile) }
             }

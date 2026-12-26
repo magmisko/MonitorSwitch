@@ -366,17 +366,20 @@ int runDisplayVerb(const char *verb, int count, const char **args, NSArray *prof
     return reconnectVerb(profile, displays, bootID);
 }
 
-NSArray *infoWithoutDDC(NSArray *profiles) {
+static NSDictionary *monitorInfo(NSDictionary *profile, NSString *connection) {
+    return @{@"profile": profile[@"id"], @"model": profile[@"name"], @"input": [NSNull null], @"connection": connection, @"ambiguous": @NO};
+}
+NSArray *onlineMonitors(NSArray *profiles) {
     NSString *bootID = nil;
     NSArray *displays = snapshotDisplays(&bootID);
-    if (!displays) return nil;
     NSMutableArray *online = [NSMutableArray array];
-    for (NSDictionary *p in profiles) if (onlineDisplay(displays, p))
-        [online addObject:@{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"connected", @"ambiguous": @NO}];
-    if (online.count) return gDisplayOptions.snapshotPath ? online : nil; // tests answer from the snapshot, never from the real monitor
-    // The hint can name a monitor that is no longer connected, so it counts only while no supported monitor is online. It stays on
-    // disk: the disconnected one can still be reconnected when it is the only one again.
-    NSDictionary *hint = loadHint(bootID, NO), *p = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
-    if (!p) return nil;
-    return @[@{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"disconnected", @"ambiguous": @NO}];
+    for (NSDictionary *p in profiles) if (onlineDisplay(displays, p)) [online addObject:monitorInfo(p, @"connected")];
+    return online;
+}
+// It may also have been unplugged since: that cannot be told from here, and Reconnect Display then says so.
+NSDictionary *disconnectedMonitor(NSArray *profiles) {
+    NSString *bootID = nil;
+    NSArray *displays = snapshotDisplays(&bootID);
+    NSDictionary *hint = displays ? loadHint(bootID, NO) : nil, *p = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
+    return p && !onlineDisplay(displays, p) ? monitorInfo(p, @"disconnected") : nil;
 }

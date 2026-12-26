@@ -182,11 +182,11 @@ class DisplayPolicyTests(unittest.TestCase):
         self.assertEqual((code, [(m['profile'], m['connection'], m['input']) for m in out['monitors']]), (0, [(PG, 'disconnected', None)]))
 
     # F15-F18: one monitor was disconnected in software, then the Mac is connected to a different supported monitor, same boot session.
-    def test_f15_info_uses_the_other_monitor_when_the_hinted_one_is_away(self):
+    def test_f15_info_lists_the_other_monitor_and_the_way_back_for_the_disconnected_one(self):
         self.hint()
         code, out, err = self.run_verb('f5b_pa_online_pg_hinted', 'info')
         self.assertEqual(code, 0, err)
-        self.assertEqual([(m['profile'], m['connection']) for m in out['monitors']], [('asus-pa329cv', 'connected')])
+        self.assertEqual([(m['profile'], m['connection']) for m in out['monitors']], [('asus-pa329cv', 'connected'), (PG, 'disconnected')])
         self.assertTrue(self.hint_exists())  # still needed to reconnect the first monitor later
 
     def test_f16_status_of_another_monitor_keeps_the_hint(self):

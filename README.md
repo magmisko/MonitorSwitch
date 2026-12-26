@@ -27,7 +27,7 @@ Percentages update while you drag a slider. The hardware update is sent once whe
 
 Choose **Controls ▸ Port Names…** to add labels such as **HDMI 2 (Switch)**. Labels are saved separately for each monitor model. Existing PA329CV labels are preserved when upgrading.
 
-Global shortcuts are **Control + Option + Command + 1–9**, in the order of the menu, across all monitors. PA329CV keeps its original four assignments: USB-C, DisplayPort, HDMI 1, HDMI 2. PG42UQ uses DisplayPort followed by HDMI 1–4.
+Global shortcuts are **Control + Option + Command + 1–9**, in the order of the menu, across all monitors. They follow the monitors that are connected: PA329CV has 1–4 (USB-C, DisplayPort, HDMI 1, HDMI 2); PG42UQ has 1–5 on its own (DisplayPort, HDMI 1–4) and 5–9 when a PA329CV is connected too.
 
 The checkmark shows the input reported by the monitor, rather than confirming an active video signal. A console must be awake and its dock powered. MonitorSwitch does not send HDMI-CEC wake commands. If switching back fails, use the monitor's physical input button.
 
@@ -51,14 +51,14 @@ For monitors whose profile allows it (PG42UQ), **Controls ▸ Disconnect Display
 
 Some HDMI devices announce more than they can handle, and the Mac always takes the best version. A DeckLink 8K Pro G2 capture card, for example, gets no picture from a MacBook that uses HDMI 2.1. **Controls ▸** of every connected HDMI device offers **HDMI 2.1**, **HDMI 2.0** and **HDMI 1.4**, up to what the device can do. Choosing one works like using a cable of that version. A device that has no inputs to switch, such as a capture card, is in the menu with its name and Controls only.
 
-- **It switches in both directions without touching the cable**, with an interruption of a few seconds.
+- **It switches in both directions without touching the cable**, with an interruption of about 3 seconds, or 10 seconds on the way up to HDMI 2.1. HDMI 2.1 is an offer: when the device and the Mac cannot agree on it, macOS uses HDMI 2.0.
 - **Resolution and refresh rate stay in System Settings ▸ Displays.** macOS offers what fits the version. MonitorSwitch remembers what you set there and puts it back if it has to restore the version.
 - **The choice is kept for that device.** When it is lost after a replug, a wake or a restart, MonitorSwitch sets it again. It does nothing while the version is in use, so a recording is not interrupted. The app must be running; **Settings ▸ Start at Login** helps with that.
 - **Settings ▸ Keep HDMI Unchanged While Running:** add the apps you present or record with (choose an app in the list to remove it). While one of them runs, MonitorSwitch changes nothing on its own and asks before a change you make. The list is empty at first and stays on your Mac.
 - When something is wrong, the menu bar icon gets a warning mark and **HDMI Needs Attention…** appears under the device; it says why and offers another try. MonitorSwitch cannot see whether the device receives a picture.
 - Another display must be on: MonitorSwitch does not change the only active display, because it could stay dark. Two devices of the same model cannot be told apart, so leave one connected.
 - It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error.
-- **Tested** so far: a DeckLink 8K Pro G2 on a MacBook Pro (M4 Max), with development builds. Restoring after a replug, sleep or restart, other devices and adapters are **not verified** yet.
+- **Tested** so far: a DeckLink 8K Pro G2 on a MacBook Pro (M4 Max), with development builds: all three versions, both directions, 2160p60 captured without a lost frame. With this card HDMI 2.1 fell back to HDMI 2.0. Restoring after a replug, sleep or restart, other devices and adapters are **not verified** yet.
 - **If the display stays dark, in this order:** 1. choose the version again; 2. replug the HDMI cable; 3. restart the Mac.
 
 For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CONTRIBUTING.md)):
@@ -72,7 +72,7 @@ For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CO
 
 - Native Swift/AppKit controls; no web runtime or extra runtime dependencies.
 - No network requests, telemetry or continuous polling.
-- Reads the input and connection state at launch, when opening the main menu and after switching or reconnecting.
+- Reads the input and connection state at launch, when opening the main menu, after switching or reconnecting, and when macOS says that a display came or went.
 - Reads brightness and volume only when opening Controls or verifying a requested change.
 - No Accessibility or Screen Recording permission needed for the global shortcuts.
 - Starts at login only if you turn on **Start at Login**.

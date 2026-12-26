@@ -57,6 +57,7 @@ final class HDMIControl {
 
     private let store: HDMIStore
     private var devices: [HDMIDevice] = []
+    private var lastSeen: [HDMIDevice]?               // as last read; shown when the state cannot be read
     private var statusError: String?
     private struct Problem { let name: String, wanted: HDMILevel, text: String, vanished: Bool }
     private var problems: [String: Problem] = [:]     // device id -> why its last change failed; vanished: it did not come back
@@ -79,11 +80,12 @@ final class HDMIControl {
     func start() { observe(!store.choices.isEmpty); read(store.choices.isEmpty ? .look : .apply) }
     func displaysChanged() { if !store.choices.isEmpty { read(.apply) } }
     func appQuit(_ bundleID: String?) { if store.waitApps.contains(where: { $0.bundleID == bundleID }) { displaysChanged() } }
+    func look() { read(.look) }
     // The menu was opened: a loss that sent no notification is repaired, a known failure is not repeated.
     func refresh() { read(.repair) }
 
     private func read(_ kind: Read) {
-        guard mayHaveDevice() || !store.choices.isEmpty else { devices = []; statusError = nil; changed(); return }
+        guard mayHaveDevice() || !store.choices.isEmpty else { devices = []; lastSeen = nil; statusError = nil; changed(); return }
         nextRead = max(nextRead, kind)
         pump()
     }
@@ -129,7 +131,8 @@ final class HDMIControl {
     private func status(_ done: @escaping () -> Void) {
         run(["hdmi", "status"]) { code, output in
             let read = code == 0 ? try? JSONDecoder().decode(HDMIStatus.self, from: Data(output.utf8)) : nil
-            self.devices = read?.devices ?? []
+            self.devices = read?.devices.sorted { $0.id < $1.id } ?? []
+            if read != nil { self.lastSeen = self.devices }
             self.statusError = read != nil ? nil : code == 0 ? "The HDMI state is not available." : output
             for device in self.devices {
                 if let problem = self.problems[device.id], device.runs(problem.wanted) { self.problems[device.id] = nil }
@@ -182,6 +185,7 @@ final class HDMIControl {
             let name = device?.name ?? old?.name ?? self.problems[id]?.name ?? id, apps = self.runningWaitApps
             let runs = device?.runs(wanted) == true
             guard runs || apps.isEmpty || device?.dark == true || self.confirm(name, apps.map(\.name)) else { self.act(.look); return }
+            if runs, wanted == old?.limit { self.act(.look); return }  // the same again: also a warning about the resolution stays
             // The resolution on the screen now is the one to keep, except the one the Mac put there itself.
             let mode = device?.mode.flatMap { $0 == old?.instead ? nil : $0 } ?? old?.mode
             self.problems[id] = nil; self.waitingFor[id] = nil
@@ -209,14 +213,18 @@ final class HDMIControl {
             view.rows.append(HDMIRow(id: id, name: name, options: HDMILevel.allCases, selected: selected, working: current?.id == id, problem: text, canRetry: true, warns: true))
         }
         for (id, problem) in problems.sorted(by: { $0.key < $1.key }) { addMissing(id, problem.name, problem.wanted, problem.text) }
-        if let statusError { for (id, choice) in store.choices.sorted(by: { $0.key < $1.key }) { addMissing(id, choice.name, choice.limit, statusError) } }
+        guard let statusError else { return view }
+        if let lastSeen {
+            for device in lastSeen where !view.rows.contains(where: { $0.id == device.id }) {
+                view.rows.append(HDMIRow(id: device.id, name: device.name, problem: statusError, warns: store.choices[device.id] != nil))
+            }
+        } else { for (id, choice) in store.choices.sorted(by: { $0.key < $1.key }) { addMissing(id, choice.name, choice.limit, statusError) } }
         return view
     }
     private func row(_ device: HDMIDevice) -> HDMIRow {
         let stored = store.choices[device.id], choice = stored?.limit
         var row = HDMIRow(id: device.id, name: device.name)
-        row.options = HDMILevel.allCases.filter { $0 <= device.native ?? .v14 || $0 == choice }
-        row.selected = choice ?? device.level
+        if let native = device.native, !device.ambiguous { row.options = HDMILevel.allCases.filter { $0 <= native }; row.selected = device.level }
         if let click = clicks.last(where: { $0.id == device.id }) ?? (current?.id == device.id ? current : nil) { row.selected = click.wanted; row.working = true; return row }
         if device.ambiguous { row.problem = "Two devices of this model are connected. Leave one connected to change its HDMI version."; row.warns = choice != nil; return row }
         if device.level == nil { row.problem = "The HDMI data of this device cannot be read."; row.warns = choice != nil; return row }

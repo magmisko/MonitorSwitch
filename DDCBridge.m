@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <mach-o/dyld.h>
@@ -23,6 +24,21 @@ static NSArray *loadProfiles(void) {
     return [profiles isKindOfClass:[NSArray class]] ? profiles : nil;
 }
 
+// NO when the service shows the EDID of another display: a command must never reach the wrong monitor. An unreadable EDID proves nothing.
+static BOOL belongsTo(IOAVServiceRef service, NSDictionary *profile) {
+    IOReturn (*copyEDID)(IOAVServiceRef, CFDataRef *) = dlsym(RTLD_DEFAULT, "IOAVServiceCopyEDID");
+    CFDataRef data = NULL;
+    if (!copyEDID || copyEDID(service, &data) || !data) return YES;
+    const UInt8 *e = CFDataGetBytePtr(data); BOOL same = YES;
+    if (CFDataGetLength(data) >= 128) {
+        unsigned maker = (unsigned)e[8] << 8 | e[9];
+        NSString *name = [NSString stringWithFormat:@"%c%c%c", 64 + (maker >> 10 & 31), 64 + (maker >> 5 & 31), 64 + (maker & 31)];
+        same = [name isEqual:profile[@"manufacturer"]] && [profile[@"productID"] unsignedIntValue] == ((unsigned)e[11] << 8 | e[10]);
+    }
+    CFRelease(data);
+    return same;
+}
+
 // Every connected monitor with a profile. The profile is the address, so two monitors of one model cannot be told apart.
 static int findMonitors(NSArray *profiles, Monitor *found) {
     int count = 0;
@@ -39,6 +55,7 @@ static int findMonitors(NSArray *profiles, Monitor *found) {
             DisplayInfos display = {0}; display.adapter = framebuffer;
             DDCTransport candidate = getDisplayDDCTransport(&display);
             if (!candidate.service) continue;
+            if (!belongsTo(candidate.service, profile)) { CFRelease(candidate.service); continue; }
             int twin = 0;
             while (twin < count && found[twin].profile != profile) twin++;
             if (twin < count || count == kMaxMonitors) { CFRelease(candidate.service); if (twin < count) found[twin].ambiguous = YES; }
@@ -148,25 +165,29 @@ int main(int rawCount, const char *rawArguments[]) {
         BOOL controls = argc == 3 && strcmp(argv[1], "controls") == 0;
         BOOL setting = argc == 5 && strcmp(argv[1], "set") == 0;
         if (!info && !controls && !setting) {
-            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|limit ID 2.0|ensure ID 2.0|strip IN OUT\n"); return 2;
+            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|limit ID 2.1|2.0|1.4|ensure ID 2.1|2.0|1.4|strip IN OUT\n"); return 2;
         }
         NSArray *profiles = loadProfiles();
         if (!profiles.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }
-        if (info) {
-            NSArray *known = infoWithoutDDC(profiles);
-            if (known) { printJSON(@{@"monitors": known}); return 0; }
+        NSDictionary *away = info ? disconnectedMonitor(profiles) : nil;
+        if (info && gDisplayOptions.snapshotPath) { // tests answer from the snapshot, never from the real monitors
+            NSArray *known = [onlineMonitors(profiles) arrayByAddingObjectsFromArray:away ? @[away] : @[]];
+            if (known.count) { printJSON(@{@"monitors": known}); return 0; }
+            return 3;
         }
         Monitor found[kMaxMonitors] = {0};
         int count = findMonitors(profiles, found);
-        if (!count) { fprintf(stderr, "No supported monitor is available. Enable DDC/CI or request a profile on GitHub.\n"); return 3; }
+        if (!count && !away) { fprintf(stderr, "No supported monitor is available. Enable DDC/CI or request a profile on GitHub.\n"); return 3; }
         if (info) {
             NSMutableArray *list = [NSMutableArray array];
             for (int i = 0; i < count; i++) {
+                if ([found[i].profile[@"id"] isEqual:away[@"profile"]]) continue; // it may still answer
                 unsigned value = 0, maximum = 0;
                 BOOL ok = !found[i].ambiguous && readFeature(found[i].transport, 0x60, &value, &maximum);
                 [list addObject:@{@"profile": found[i].profile[@"id"], @"model": found[i].profile[@"name"], @"input": ok ? @(value) : (id)[NSNull null],
                                   @"connection": @"connected", @"ambiguous": @(found[i].ambiguous)}];
             }
+            if (away) [list addObject:away];
             printJSON(@{@"monitors": list}); return 0;
         }
         Monitor m = {0};

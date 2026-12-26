@@ -111,8 +111,8 @@ test("C14 a choice at the device's own version needs no change but is kept, in c
     let r = Rig(); r.devices[0].level = "2.0"; r.devices[0].native = "2.0"; r.control.start(); r.control.choose("CARD", .v20)
     equal(r.changes, []); equal(r.store.choices["CARD"]?.limit, .v20); r.devices[0].native = "2.1"; r.replug(); r.control.displaysChanged(); equal(r.changes, ["ensure CARD 2.0 --mode 3840x2160/3840x2160@60.0"])
 }
-test("C15 versions above the device are not offered, except the one already chosen") {
-    let r = Rig(); r.devices[0].level = "1.4"; r.devices[0].native = "1.4"; r.control.start(); equal(r.row().options, [.v14]); r.chose("CARD", .v20); equal(r.row().options, [.v20, .v14])
+test("C15 versions above the device are not offered, and the one in use is checked, not the choice") {
+    let r = Rig(); r.devices[0].level = "1.4"; r.devices[0].native = "1.4"; r.control.start(); equal(r.row().options, [.v14]); r.chose("CARD", .v20); equal(r.row().options, [.v14]); equal(r.row().selected, .v14)
 }
 test("C16 a chosen app: a manual change asks, Cancel leaves everything as it was") {
     let r = Rig(); r.live = [recorder]; r.answer = false; r.control.start(); r.control.choose("CARD", .v20)
@@ -135,9 +135,9 @@ test("C20 the automatic change waits while a chosen app runs, says so, and happe
 test("C21 an app that is not chosen holds nothing back") {
     let r = Rig(); r.store.waitApps = []; r.chose("CARD", .v20); r.live = [player]; r.control.start(); equal(r.changes, ["ensure CARD 2.0"]); r.control.choose("TV", .v20); equal(r.asked.count, 0)
 }
-test("C22 a manual failure shows the helper's sentence and keeps the choice visible") {
+test("C22 a manual failure shows the helper's sentence; the version still in use stays checked") {
     let r = Rig(); r.control.start(); r.code = 9; r.sentence = "Refused."; r.control.choose("CARD", .v20)
-    equal(r.errors, ["Could not set Card to HDMI 2.0: Refused."]); equal(r.row().selected, .v20); equal(r.row().problem, r.sentence); check(r.control.view.badge, "badge"); check(r.row().canRetry, "retry")
+    equal(r.errors, ["Could not set Card to HDMI 2.0: Refused."]); equal(r.row().selected, .v21); equal(r.row().problem, r.sentence); check(r.control.view.badge, "badge"); check(r.row().canRetry, "retry")
     r.code = 0; r.control.retry("CARD"); equal(r.row().problem, nil); check(!r.control.view.badge, "badge gone")
 }
 test("C23 a device that did not come back stays in the menu with the reason and every version") {
@@ -173,8 +173,8 @@ test("C29 two devices of one model are said and never changed on their own") {
 test("C30 an unreadable device and an unreadable state are said, not hidden") {
     let r = Rig(); r.devices[0].level = ""; r.devices[0].native = ""; r.control.start(); equal(r.row().problem, "The HDMI data of this device cannot be read."); check(!r.control.view.badge, "nothing chosen")
     r.chose("CARD", .v20); r.control.displaysChanged(); equal(r.changes, []); check(r.control.view.badge, "badge")
-    r.unreadable = true; r.control.refresh(); equal(r.control.view.rows.map(\.id), ["CARD"]); equal(r.row().problem, "The HDMI state is not available."); check(r.control.view.badge, "badge")
-    r.store.choices = [:]; equal(r.control.view.rows, [])
+    r.chose("GONE", .v20); r.unreadable = true; r.control.refresh(); equal(r.control.view.rows.map(\.id), ["CARD", "TV"]); equal(r.row().problem, "The HDMI state is not available."); check(r.row().warns, "chosen"); check(!r.row("TV").warns, "not chosen")
+    let n = Rig(); n.chose("CARD", .v20); n.unreadable = true; n.control.start(); equal(n.control.view.rows.map(\.id), ["CARD"]); check(n.control.view.badge, "never read")
 }
 test("C31 an unplugged device leaves the menu and warns about nothing; its choice stays") {
     let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); let card = r.devices.removeFirst(); r.control.displaysChanged(); equal(r.control.view.rows.map(\.id), ["TV"]); check(!r.control.view.badge, "no badge")
@@ -236,5 +236,14 @@ test("C44 a failure of a device that was then unplugged leaves the menu") {
 }
 test("C45 a click after a resolution was lost asks for the user's own, not for the one the Mac put there") {
     let r = Rig(); r.chose("CARD", .v20, uhd); r.lands = hd; r.control.start(); r.lands = nil; r.calls = []; r.control.choose("CARD", .v14); equal(r.changes, ["limit CARD 1.4 --mode 3840x2160/3840x2160@60.0"])
+}
+test("C46 the version already in use, clicked again, keeps the resolution and its warning") {
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.lands = hd; r.control.start(); r.calls = []; r.control.choose("CARD", .v20); equal(r.changes, []); equal(r.store.choices["CARD"]?.mode, uhd); check(r.row().problem != nil, "warning stays")
+}
+test("C47 a device that cannot be read, or is there twice, offers no version") {
+    let r = Rig(); r.devices[0].level = ""; r.devices[0].native = ""; r.devices[1].ambiguous = true; r.control.start(); equal(r.row().options, []); equal(r.row("TV").options, [])
+}
+test("C48 the order of the devices does not depend on the helper") {
+    let r = Rig(); r.devices.reverse(); r.control.start(); equal(r.control.view.rows.map(\.id), ["CARD", "TV"]); r.calls = []; r.control.look(); equal(r.verbs, ["status"])
 }
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

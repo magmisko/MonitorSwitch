@@ -47,7 +47,7 @@ ddc-bridge hdmi ensure ID 2.1|2.0|1.4 [--mode ...]    # same, but never touches 
 | 6 | Several supported monitors (`hdmi`: two devices of one model) |
 | 8 | Refused for safety (no other real active display would remain, or built-in display) |
 | 9 | Private call missing or returned an error (`hdmi`: also when the state file could not be saved) |
-| 13 | `hdmi limit`/`ensure`: kept failing (a 4th apply within 60 s); replug the HDMI cable |
+| 13 | `hdmi limit`/`ensure`: kept failing (a 4th automatic apply within 60 s); replug the HDMI cable |
 | 14 | `hdmi strip`: nothing to change |
 | 15 | `hdmi`: malformed EDID, or the edited copy failed its own check; nothing changed |
 | 10 | Call accepted but the state was not reached in time (`hdmi`: the display did not come back, or macOS did not keep the limit) |

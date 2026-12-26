@@ -244,6 +244,20 @@ class HdmiPolicyTests(unittest.TestCase):
         out = self.ok([BUILTIN, monitor()], [service(limited(own, '1.4'))], 'limit', MONITOR, '2.1')
         self.assertEqual((out['state'], out['edidSHA256']), ('needs-change', hashlib.sha256(bytes(own)).hexdigest()))
 
+    def test_after_a_change_that_macos_did_not_take_the_old_record_still_counts(self):
+        own, two, four = load_fixture(), limited(load_fixture()), limited(load_fixture(), '1.4')
+        sha = lambda e: hashlib.sha256(bytes(e)).hexdigest()
+        undo = lambda e: {str(i): own[i] for i in range(len(e)) if own[i] != e[i]}
+        for live, level, target in ((two, '2.0', own), (four, '1.4', two), (four, '1.4', own), (own, None, two)):
+            previous = {'edidSHA256': sha(live), 'undo': undo(live), **({'limit': level} if level else {})}
+            self.hint(edid=target, limit=None, previous=previous, modePending=True)
+            d = self.status(None, [service(live)])[0]
+            self.assertEqual((d['native'], d['level'], d['limit'], d['pending']), ('2.1', level or '2.1', level, False))
+            for screens in (None, [BUILTIN]):  # also when the display did not come back
+                out = self.ok(screens, [service(live)], 'limit', CARD, '2.1')
+                self.assertEqual(out['edidSHA256'], sha(own))
+                self.assertEqual(out['willApply'], live is not own or screens is not None)
+
     def test_a_damaged_record_is_not_used(self):
         live = [service(limited(load_fixture()))]
         for undo in ({'9': 1}, {'300': 1}, {str(BYTE7): 256}, {str(BYTE7): 'x'}, {str(BYTE7): 0x50}, [], None):  # the last byte change breaks the checksum
@@ -278,15 +292,15 @@ class HdmiPolicyTests(unittest.TestCase):
         self.ok([monitor()], [service(limited(monitor_edid()))], 'ensure', MONITOR, '2.0')  # nothing changes, so nothing to refuse
         self.refused(8, [monitor()], [service(limited(monitor_edid()))], 'limit', MONITOR, '2.1')
 
-    def test_fourth_apply_in_60_seconds_is_exit_13(self):
+    def test_the_fourth_automatic_apply_in_60_seconds_is_exit_13(self):
         self.hint([NOW - 5, NOW - 20, NOW - 40])
-        for verb in ('limit', 'ensure'):
-            self.assertIn('Replug', self.refused(13, None, None, verb, CARD, '2.0'))
+        self.assertIn('Replug', self.refused(13, None, None, 'ensure', CARD, '2.0'))
+        self.assertTrue(self.ok(None, None, 'limit', CARD, '2.0')['willApply'], 'a click is no loop')
         both = [BUILTIN, card(), monitor()], [service(), service(monitor_edid())]
-        self.ok(*both, 'limit', MONITOR, '2.0')  # each device has its own guard
+        self.ok(*both, 'ensure', MONITOR, '2.0')  # each device has its own guard
         for applies, boot in (([NOW - 5, NOW - 20], BOOT), ([NOW - 61, NOW - 70, NOW - 100], BOOT), ([NOW - 5, NOW - 20, NOW - 40], 'BOOT-OLD')):
             self.hint(applies, boot=boot)
-            self.ok(None, None, 'limit', CARD, '2.0')
+            self.ok(None, None, 'ensure', CARD, '2.0')
 
     # The resolution after an apply
     def test_the_last_resolution_is_put_back(self):
@@ -344,8 +358,6 @@ class HdmiPolicyTests(unittest.TestCase):
         self.refused(8, [display(1, 1552, builtin=True, active=False)], None, 'limit', CARD, '2.0')
         self.refused(3, [BUILTIN], [service(limited(load_fixture()))], 'limit', CARD, '2.0')
         self.refused(3, [BUILTIN], [service(transport='')], 'limit', CARD, '2.0')
-        self.hint([NOW - 5, NOW - 20, NOW - 40])
-        self.refused(13, [BUILTIN], None, 'limit', CARD, '2.0')
 
     # Usage, missing private call
     def test_usage(self):

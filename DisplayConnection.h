@@ -13,8 +13,9 @@ extern DisplayOptions gDisplayOptions;
 
 BOOL isDisplayVerb(const char *verb);
 int runDisplayVerb(const char *verb, int count, const char **args, NSArray *profiles);
-// For `info`: the monitor that is soft-disconnected, when no supported monitor is online. nil: ask the monitors over DDC.
-NSArray *infoWithoutDDC(NSArray *profiles);
+// For `info`: the monitors in the online list, and the one that is soft-disconnected (or nil), also while another one is online.
+NSArray *onlineMonitors(NSArray *profiles);
+NSDictionary *disconnectedMonitor(NSArray *profiles);
 
 // Shared with HDMILink.m: the same display list (live or --snapshot), state directory, flock and watchdog.
 NSArray *displaysLive(void);
