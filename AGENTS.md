@@ -25,14 +25,16 @@ Small native macOS menu bar app. Swift/AppKit UI; a short-lived Objective-C help
 
 - `disconnect`, `reconnect` and `reconnect-all` use the private `CGSConfigureDisplayEnabled` via `dlsym` (never a link-time reference), inside `CGBeginDisplayConfiguration`/`CGCompleteDisplayConfiguration` with `kCGConfigureForSession`. Exit 0 means the online list was verified. Do not replace the policy checks (other real active display remains, built-in never, one supported monitor) or the boot-session hint.
 - Agents and CI never run a real disconnect or reconnect; the owner tests on hardware. Policy tests use `--snapshot` fixtures only. Keep the design and its measurements in `docs/display-disconnect-plan.md`.
-- The app does not poll or re-disconnect. It observes display changes and wakes only while "Send HDMI 2.0 to Blackmagic" is on, and only to run `hdmi ensure` (see below). Sleep/wake does not restore a disconnected display (measured 2026-12-06); rescue order: menu Reconnect Display / `reconnect-all`, replug the cable once, log out or restart. Menu state is read at launch, on menu open and after a command. Helper display verbs get a 25 s timeout in `Bridge.run`.
+- The app does not poll or re-disconnect. It observes display changes and wakes only while an HDMI mode is chosen, and only to restore it (see below). Sleep/wake does not restore a disconnected display (measured 2026-12-06); rescue order: menu Reconnect Display / `reconnect-all`, replug the cable once, log out or restart. Menu state is read at launch, on menu open and after a command. Helper display verbs get a 25 s timeout in `Bridge.run`.
 
-## Blackmagic HDMI
+## HDMI mode
 
-- Design and limits: `docs/blackmagic-hdmi.md`. The helper part is `HDMILink.m`; when the helper runs and what the menu says is `HDMIControl.swift` (no AppKit, tested with a fake helper).
-- Only the one external display whose live EDID says BMD. All private calls through `dlsym`. Agents and CI never run a real `hdmi on`, `ensure` or `reset`; they use snapshots and `hdmi strip`.
-- `hdmi ensure` must stay a no-op while the override is in force: applying it again cuts a running recording for about 3 s. An automatic failure never opens an alert; it shows in the state line and the icon. `hdmi on` is a user's click only: it may work on a dark input, `ensure` never does. While the switch is on the app also observes the end of an app from the "Wait While These Apps Run" list. That list comes only from the user: never name an app in the code, tests or docs.
-- "Off" makes no private call. Do not add `hdmi reset` to the menu.
+- Design and limits: `docs/hdmi-mode.md`. The helper part is `HDMILink.m`; when the helper runs and what the menu says is `HDMIControl.swift` (no AppKit, tested with a fake helper).
+- Only external devices that macOS reports as HDMI, never by the EDID alone. All private calls through `dlsym`. Agents and CI never run a real `hdmi limit`, `ensure` or `reset`; they use snapshots, `--dry-run` and `hdmi strip`.
+- The app sets a limit, not a resolution. Resolutions belong to System Settings; the only one set is the user's last, after a loss (and 1080p60 on a Blackmagic input that would start at 1920x1200).
+- `hdmi ensure` and `hdmi limit` must stay a no-op while the limit is in force: applying it again cuts a running recording for about 3 s. An automatic failure never opens an alert; it shows in the state line and the icon. `ensure` never touches a dark input.
+- The "Wait While These Apps Run" list comes only from the user: never name an app in the code, tests or docs.
+- Automatic and a higher mode make no private call; they wait for a replug. Do not add `hdmi reset` to the menu.
 - `InputSwitch --print-menu` prints the current menu as text without the screen; it only reads state.
 
 ## Local release checks

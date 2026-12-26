@@ -1,4 +1,4 @@
-"""Behaviour of the "Blackmagic HDMI" menu logic (HDMIControl.swift) with a fake helper; no display is touched."""
+"""Behaviour of the "HDMI Mode" menu logic (HDMIControl.swift) with a fake helper; no display is touched."""
 import shutil
 import subprocess
 import sys

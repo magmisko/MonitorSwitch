@@ -1,8 +1,7 @@
-"""EDID strip rules for the Blackmagic HDMI feature (docs/blackmagic-hdmi.md, E1-E11).
-Runs `ddc-bridge hdmi strip IN OUT` on files only: no display, no private API.
+"""EDID edit rules of the HDMI mode feature (docs/hdmi-mode.md, E1-E15).
+Runs `ddc-bridge hdmi strip IN OUT [2.0|1.4]` on files only: no display, no private API.
 
-Exit codes of `hdmi strip`: 0 changed, 14 nothing to change, 8 refused (not a Blackmagic EDID), 15 malformed EDID,
-2 usage. A refusal never writes the output file.
+Exit codes of `hdmi strip`: 0 changed, 14 nothing to change, 15 malformed EDID, 2 usage. A refusal never writes the output file.
 DDC_BRIDGE=/path/to/ddc-bridge selects a prebuilt helper; otherwise the test compiles one.
 """
 import hashlib
@@ -66,7 +65,7 @@ class HdmiEdidTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.work, ignore_errors=True)
 
-    def strip(self, edid, binary=False, name='case'):
+    def strip(self, edid, binary=False, name='case', limit=()):
         src = self.work / (name + '.in')
         dst = self.work / (name + '.out')
         if dst.exists():
@@ -75,7 +74,7 @@ class HdmiEdidTests(unittest.TestCase):
             src.write_bytes(bytes(edid))
         else:
             src.write_text(to_hex(edid))
-        done = subprocess.run([str(self.helper), 'hdmi', 'strip', str(src), str(dst)],
+        done = subprocess.run([str(self.helper), 'hdmi', 'strip', str(src), str(dst), *limit],
                               capture_output=True, text=True, timeout=20)
         out = None
         if dst.exists():
@@ -152,11 +151,13 @@ class HdmiEdidTests(unittest.TestCase):
         self.assert_refused(out, 14, name='e3b')
 
     # E4
-    def test_e4_non_bmd_refused(self):
+    def test_e4_any_manufacturer_is_edited_the_same_way(self):
         edid = load_fixture()
         edid[8], edid[9] = 0x06, 0xB3  # AUS
         fix(edid, 0)
-        self.assertIn('Blackmagic', self.assert_refused(edid, 8))
+        rc, info, err, out = self.strip(edid, name='e4')
+        self.assertEqual((rc, info['manufacturer'], info['levelBefore'], info['levelAfter']), (0, 'AUS', '2.1', '2.0'), err)
+        self.assertEqual([i for i in range(256) if out[i] != edid[i]], [BYTE7, 255])
 
     # E5, E6
     def test_e5_bad_base_checksum_refused(self):
@@ -188,11 +189,12 @@ class HdmiEdidTests(unittest.TestCase):
         self.assert_refused(edid, 15)
 
     # E9
-    def test_e9_dtd_offset_zero_refused(self):
+    def test_e9_dtd_offset(self):
         edid = load_fixture()
-        edid[EXT + 2] = 0
-        fix(edid)
-        self.assert_refused(edid, 15)
+        edid[EXT + 2] = 3
+        self.assert_refused(fix(edid), 15)
+        edid[EXT + 2] = 0  # by CTA-861: no data blocks at all, so nothing to hide
+        self.assert_refused(fix(edid), 14)
 
     # E10
     def test_e10_no_frl_means_nothing_to_change(self):
@@ -212,6 +214,41 @@ class HdmiEdidTests(unittest.TestCase):
         changed = [i for i in range(256) if out[i] != edid[i]]
         self.assertEqual(changed, [BYTE7, 255])
         self.assertEqual(out[BYTE7], 0x07)
+
+    # E12
+    def test_e12_hdmi_14_also_hides_the_fast_clock(self):
+        edid = load_fixture()
+        for source, name in ((edid, 'e12a'), (self.strip(edid, name='e12b')[3], 'e12c')):  # from HDMI 2.1 and from HDMI 2.0
+            rc, info, err, out = self.strip(source, name=name, limit=('1.4',))
+            self.assertEqual((rc, info['levelAfter']), (0, '1.4'), err)
+            self.assertEqual((out[HF + 5], out[HF + 6], out[BYTE7]), (0, 0, 0x07))
+            self.assertEqual([i for i in range(256) if out[i] != edid[i]], [HF + 5, HF + 6, BYTE7, 255])
+            self.assertEqual(sum(out[128:]) % 256, 0)
+        self.assert_refused(out, 14, name='e12d', limit=('1.4',))
+
+    def test_e13_hdmi_20_keeps_its_clock_and_flags(self):
+        out = self.strip(load_fixture(), name='e13', limit=('2.0',))[3]
+        self.assertEqual((out[HF + 5], out[HF + 6]), (0x78, 0x80))
+
+    # E14
+    def test_e14_extensions_counted_in_the_first_data_block(self):
+        # HDMI 2.1 devices may say one extension in the base block and the real number in an HF-EEODB block
+        edid = load_fixture()
+        first = bytearray(edid[128:])
+        eeodb = bytearray([0x02, 0x03, 7, 0x00, 0xE2, 0x78, 2]) + bytearray(121)
+        built = edid[:128] + eeodb + first
+        built[126] = 1
+        fix_all(built)
+        rc, info, err, out = self.strip(built, name='e14')
+        self.assertEqual((rc, info['extensions']), (0, 2), err)
+        self.assertEqual([i for i in range(384) if out[i] != built[i]], [BYTE7 + 128, 383])
+        built[128 + 6] = 3
+        self.assert_refused(fix_all(built), 15, name='e14b')
+
+    def test_e15_a_plain_hdmi_14_device_has_nothing_to_hide(self):
+        edid = load_fixture()
+        edid[HF:HF + 8] = bytes([0x67, 0x01, 0x02, 0x03, 0, 0, 0, 0])  # another vendor's block instead of the HDMI Forum one
+        self.assert_refused(fix(edid), 14, name='e15')
 
     def test_usage_error_for_missing_arguments(self):
         done = subprocess.run([str(self.helper), 'hdmi', 'strip', str(self.work / 'x')], capture_output=True, text=True)

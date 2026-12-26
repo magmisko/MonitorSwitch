@@ -147,7 +147,7 @@ int main(int rawCount, const char *rawArguments[]) {
         BOOL controls = argc == 3 && strcmp(argv[1], "controls") == 0;
         BOOL setting = argc == 5 && strcmp(argv[1], "set") == 0;
         if (!info && !controls && !setting) {
-            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|on FORMAT|ensure FORMAT|reset|strip IN OUT\n"); return 2;
+            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|limit ID 2.0|ensure ID 2.0|reset ID|strip IN OUT\n"); return 2;
         }
         NSArray *profiles = loadProfiles();
         if (!profiles.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }

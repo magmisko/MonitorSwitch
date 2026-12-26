@@ -1,0 +1,70 @@
+# Design: HDMI mode for every HDMI output (1.6)
+
+Anything not proven on hardware is marked **(unverified)**.
+
+## Why
+
+Two HDMI devices agree on the best mode both announce, and the Mac has no setting to choose a lower one. A DeckLink 8K Pro G2 announces
+HDMI 2.1 (Max_FRL_Rate 5), a MacBook Pro (M4 Max) connected straight to it trains an HDMI 2.1 link, and the card then delivers no frame
+with signal, while macOS shows the display as online. With HDMI 2.1 hidden from the Mac the card captured 600 of 600 frames (2026-12-20).
+The same choice can help any receiver, switcher or capture device that announces more than it handles.
+
+The model is a cable of an older version: the user picks **Automatic**, **HDMI 2.0** or **HDMI 1.4** for a device, and macOS then offers
+the resolutions that fit. The resolution itself stays in System Settings.
+
+## How
+
+- `ddc-bridge hdmi limit ID 2.0|1.4` reads the live EDID, hides what is above the limit in the HDMI Forum block, fixes that block's
+  checksum, checks the edit again and gives it to macOS as a virtual EDID (`IOAVServiceSetVirtualEDIDMode`, private, found with `dlsym`).
+  HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags **(unverified on hardware)**.
+- **Which devices:** external AV services that macOS itself reports as HDMI (`Transport` / `Downstream` of the framebuffer). The EDID cannot
+  tell: a PG42UQ on DisplayPort has an HDMI block too. Never the built-in display. The id is manufacturer and product (`BMD-0000`); two devices of
+  one model are shown and refused. No serial number is stored or printed.
+- **Refused** when no other real display stays lit, because the limited one could stay dark.
+- **In force** means that the live EDID is byte for byte the one injected during this start of the Mac (SHA-256 per device in `hdmi.json`).
+  `limit` and `ensure` do nothing when the device offers no more than the limit: applying again cuts the picture for about 2.8 s (measured).
+- **Only downwards.** Automatic, or a higher mode, takes effect after a replug or a restart. Taking the virtual EDID away live left the display dark
+  until a replug (measured), so the menu never does it; `hdmi reset ID` exists on the command line only.
+- **Resolution:** the app remembers the last one the user had with the limit. After an apply the helper puts it back (`--mode`) if macOS chose another one and the
+  limited link offers it. Without a remembered one the Mac's choice stays. The one exception is a Blackmagic input: its preferred mode is
+  1920x1200, which no card captures, so a mode that is not a video format becomes 1080p60.
+- The public mode list leaves out 3840x2160 with one pixel per point (measured), so the helper falls back to the window server's own list
+  (`CGSGetDisplayModeDescriptionOfLength`, `CGSConfigureDisplayMode`, through `dlsym`). Setting a mode that way is **(unverified on hardware)**.
+- Four applies for one device in 60 s are taken for a loop (exit 13). An apply that stopped halfway (`modePending`) is finished by the next `ensure`.
+
+## Menu and events (`HDMIControl.swift`)
+
+- **HDMI Mode** shows when at least one HDMI device is connected, with a section per device: the state, the choices up to what the device can do, **Try Again**.
+- State is read at launch, when the menu opens and after a change, only while an external display is online. While a mode is chosen the app also observes display
+  changes, wakes and the end of a chosen app, reads the state then, and runs `hdmi ensure` only for a device that lost its limit. One helper at a time. No timer.
+  Without a choice nothing is observed.
+- Opening the menu repairs a loss that sent no notification, but does not repeat a known failure. `--print-menu` never starts a change.
+- The user chooses apps under "Wait While These Apps Run" (no app is built in). While one runs, the automatic change is held back, shown, and made when that app quits.
+  A manual change then asks first; Cancel brings the old choice back. It is decided on a state read for that click.
+- A connected device without a display is "dark". It is never touched automatically; choosing a mode or **Try Again** applies the limit again **(unverified on hardware)**.
+- The icon warns only when a chosen mode is not active on a connected device, or a device did not come back after a change. An unplugged device warns about nothing.
+
+## Measured (MacBook Pro M4 Max, macOS 26.6, DeckLink 8K Pro G2, Desktop Video 16.6)
+
+These are from the first 1.6 build, whose EDID edit for HDMI 2.0 is byte for byte the same.
+
+| Step | Result, counted by the card |
+| --- | --- |
+| HDMI 2.1, before | 0 of 358 frames with signal |
+| HDMI 2.0 at 1080p60 | in 2.9 s, then 599 of 599 frames |
+| The same request again during a capture | 0.05 s, nothing changed, 1200 of 1200 frames |
+| 1080p50 | 400 of 400 frames |
+| 3840x2160 at 60 Hz, chosen in System Settings | the Mac reports it over HDMI 2.0 and the capture software shows it; frames not counted |
+
+**(Unverified):** HDMI 1.4; any device other than the DeckLink; adapters and hubs; replug, display sleep, system sleep, restart, mirroring, HDR, audio; whether the
+other displays blink; other Macs and macOS versions.
+
+## Limits
+
+- The limit is volatile and MonitorSwitch must run to restore it. It cannot see whether the device receives a picture.
+- "Up to HDMI 2.1" is what the device announces, not a measurement of the link.
+
+## Tests
+
+No hardware needed: `Tests/test_hdmi_edid.py` (the EDID edit on files), `Tests/test_hdmi_policy.py` (the policy on snapshots) and
+`Tests/test_hdmi_control.py` (the menu logic with a fake helper). Tests and CI never run a real `hdmi limit`, `ensure` or `reset`.

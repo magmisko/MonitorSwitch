@@ -109,14 +109,14 @@ final class ControlRow: NSView {
 
 final class HDMIDefaults: HDMIStore {
     private let defaults = UserDefaults.standard
-    var wish: Bool { get { defaults.bool(forKey: "bmdHDMI20") } set { defaults.set(newValue, forKey: "bmdHDMI20") } }
-    var format: HDMIFormat {
-        get { defaults.string(forKey: "bmdHDMIFormat").flatMap(HDMIFormat.init) ?? .p60 }
-        set { defaults.set(newValue.rawValue, forKey: "bmdHDMIFormat") }
+    private func read<T: Decodable>(_ key: String) -> T? { defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+    var choices: [String: HDMIChoice] {
+        get { read("hdmiChoices") ?? [:] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "hdmiChoices") }
     }
     var waitApps: [HDMIWaitApp] {
-        get { defaults.data(forKey: "bmdHDMIWaitApps").flatMap { try? JSONDecoder().decode([HDMIWaitApp].self, from: $0) } ?? [] }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "bmdHDMIWaitApps") }
+        get { read("hdmiWaitApps") ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "hdmiWaitApps") }
     }
 }
 
@@ -124,16 +124,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     private let controlsMenu = NSMenu(title: "Controls")
-    private let hdmiMenu = NSMenu(title: "Blackmagic HDMI")
+    private let hdmiMenu = NSMenu(title: "HDMI Mode")
     private let hdmi = HDMIControl(store: HDMIDefaults())
     private var shownHDMI = HDMIView()
-    private let hdmiLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private lazy var hdmiToggle = item("Send HDMI 2.0 to Blackmagic", #selector(toggleHDMI))
-    private lazy var hdmiRetry = item("Try Again", #selector(retryHDMI))
-    private lazy var hdmiFormats = HDMIFormat.allCases.map { format in
-        let entry = item(format.rawValue, #selector(chooseHDMIFormat)); entry.representedObject = format.rawValue; return entry
-    }
+    private var hdmiRows: [String: (line: NSMenuItem, options: [NSMenuItem], retry: NSMenuItem)] = [:]
+    private var hdmiShape: [[String]] = []
     private let waitMenu = NSMenu(title: "Wait While These Apps Run")
+    private let waitItem = NSMenuItem(title: "Wait While These Apps Run", action: nil, keyEquivalent: "")
     private let waitReminder = NSMenuItem(title: "No apps chosen, so a change will not wait or ask.", action: nil, keyEquivalent: "")
     private var hdmiObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
@@ -192,20 +189,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self; controlsMenu.delegate = self
         menu.autoenablesItems = false; controlsMenu.autoenablesItems = false
         loginItem.target = self; loginItem.action = #selector(toggleLogin)
-        buildHDMIMenu(); connectHDMI()
+        connectHDMI()
         shownHDMI = hdmi.view
         rebuildMenu()
         statusItem.menu = menu
         refreshMonitor()
-        if printsMenu { hdmi.refresh(); printMenuAndExit() } else { hdmi.start() }
+        if printsMenu { hdmi.readOnly = true; hdmi.refresh(); printMenuAndExit() } else { hdmi.start() }
     }
     private func showIcon(badge: Bool) {
-        let label = badge ? "MonitorSwitch, HDMI 2.0 is not active" : "MonitorSwitch"
+        let label = badge ? "MonitorSwitch, an HDMI mode is not active" : "MonitorSwitch"
         statusItem.button?.image = NSImage(systemSymbolName: badge ? "display.trianglebadge.exclamationmark" : "display", accessibilityDescription: label)
         statusItem.button?.toolTip = label
     }
 
-    // MARK: Blackmagic HDMI (logic in HDMIControl.swift)
+    // MARK: HDMI mode (logic in HDMIControl.swift)
 
     private func connectHDMI() {
         hdmi.run = { [weak self] arguments, done in
@@ -215,37 +212,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.async { done(result.0, Bridge.message(result.1)) }
             }
         }
-        hdmi.displayOnline = {
+        // Any external display, or a limit set since the Mac started: its input may be connected and dark.
+        hdmi.mayHaveDevice = {
             var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
-            guard CGGetOnlineDisplayList(32, &ids, &count) == .success else { return false }
-            return ids.prefix(Int(count)).contains { CGDisplayVendorNumber($0) == 2468 && CGDisplayIsBuiltin($0) == 0 }
-        }
-        hdmi.hintExists = {
-            let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MonitorSwitch/hdmi.json")
-            guard let data = try? Data(contentsOf: file), let hint = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-            var boot = [CChar](repeating: 0, count: 64), size = 64
-            guard sysctlbyname("kern.bootsessionuuid", &boot, &size, nil, 0) == 0 else { return true }
-            return hint["bootId"] as? String == String(cString: boot)
+            if CGGetOnlineDisplayList(32, &ids, &count) == .success, ids.prefix(Int(count)).contains(where: { CGDisplayIsBuiltin($0) == 0 }) { return true }
+            return FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MonitorSwitch/hdmi.json").path)
         }
         hdmi.isRunning = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
-        hdmi.confirm = { apps in
+        hdmi.confirm = { device, apps in
             let alert = NSAlert(); alert.alertStyle = .warning
             alert.messageText = "\(ListFormatter.localizedString(byJoining: apps)) \(apps.count == 1 ? "is" : "are") running"
-            alert.informativeText = "This change reconfigures the Mac’s displays and interrupts a recording from this input for about 3 seconds."
+            alert.informativeText = "Changing the HDMI mode reconfigures the Mac’s displays and interrupts the picture on \(device) for about 3 seconds."
             alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Change Anyway")
             NSApp.activate(ignoringOtherApps: true)
             return alert.runModal() == .alertSecondButtonReturn
         }
         hdmi.showError = { [weak self] title, text in self?.showError(title, data: Data(text.utf8)) }
-        hdmi.tellOff = {
-            let alert = NSAlert(); alert.messageText = "HDMI 2.0 stays on for now"
-            alert.informativeText = "This input still uses HDMI 2.0. Replugging the HDMI cable or restarting the Mac should end it. MonitorSwitch will not turn it on again."
+        hdmi.tellReplug = { device, limit in
+            let alert = NSAlert(); alert.messageText = "\(device) stays at \(limit.name) for now"
+            alert.informativeText = "Replug the HDMI cable or restart the Mac to use the new setting."
             NSApp.activate(ignoringOtherApps: true); alert.runModal()
         }
         hdmi.observe = { [weak self] on in self?.observeDisplays(on) }
         hdmi.changed = { [weak self] in self?.showHDMI() }
     }
-    // Only while the switch is on: a display change or a wake may have ended HDMI 2.0. No timer, no polling.
+    // Only while a mode is chosen: a display change or a wake may have ended the limit. No timer, no polling.
     private func observeDisplays(_ on: Bool) {
         guard on == hdmiObservers.isEmpty else { return }
         for (center, token) in hdmiObservers { center.removeObserver(token) }
@@ -268,21 +259,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if view.badge != old.badge { showIcon(badge: view.badge) }
         if view.visible != old.visible { rebuildMenu() } else { fillHDMIMenu() }
     }
-    // The rows stay the same and are updated in place, so nothing moves under the pointer while the menu is open.
-    private func buildHDMIMenu() {
-        hdmiMenu.autoenablesItems = false
-        let footer = NSMenuItem(title: "MonitorSwitch cannot see whether the card receives a picture.", action: nil, keyEquivalent: "")
-        hdmiLine.isEnabled = false; footer.isEnabled = false; waitReminder.isEnabled = false; waitMenu.autoenablesItems = false
-        let wait = NSMenuItem(title: waitMenu.title, action: nil, keyEquivalent: ""); wait.submenu = waitMenu
-        for entry in [hdmiLine, hdmiToggle, hdmiRetry, .separator()] + hdmiFormats + [.separator(), wait, waitReminder, .separator(), footer] { hdmiMenu.addItem(entry) }
+    // One section per HDMI device. Rebuilt only when a device or its choices come or go; otherwise the rows are updated in place, so
+    // nothing moves under the pointer while the menu is open.
+    private func buildHDMIMenu(_ view: HDMIView) {
+        hdmiMenu.removeAllItems(); hdmiRows = [:]
+        hdmiMenu.autoenablesItems = false; waitMenu.autoenablesItems = false
+        func note(_ text: String) -> NSMenuItem { let entry = NSMenuItem(title: text, action: nil, keyEquivalent: ""); entry.isEnabled = false; return entry }
+        if let error = view.error { hdmiMenu.addItem(note(error)); hdmiMenu.addItem(.separator()) }
+        for row in view.rows {
+            let line = note(row.line), retry = item("Try Again", #selector(retryHDMI)); retry.representedObject = row.id
+            let options = ([nil] + row.options).map { (level: HDMILevel?) in
+                let entry = item(level?.name ?? "Automatic", #selector(chooseHDMI)); entry.representedObject = [row.id, level?.rawValue ?? ""]; return entry
+            }
+            hdmiRows[row.id] = (line, options, retry)
+            for entry in [.sectionHeader(title: row.name), line] + options + [retry, .separator()] { hdmiMenu.addItem(entry) }
+        }
+        waitItem.submenu = waitMenu; waitReminder.isEnabled = false
+        for entry in [waitItem, waitReminder, .separator(), note("Resolution and refresh rate are in System Settings."), note("MonitorSwitch cannot see whether the device receives a picture.")] { hdmiMenu.addItem(entry) }
     }
     private func fillHDMIMenu() {
-        let view = shownHDMI
-        hdmiLine.title = view.line
-        hdmiToggle.state = view.wish ? .on : .off
-        hdmiRetry.isEnabled = view.canRetry
-        for (format, entry) in zip(HDMIFormat.allCases, hdmiFormats) {
-            entry.state = view.format == format ? .on : .off; entry.isHidden = !view.formats.contains(format)
+        let view = shownHDMI, shape = view.rows.map { [$0.id, $0.name] + $0.options.map(\.rawValue) } + [[view.error ?? ""]]
+        if shape != hdmiShape { hdmiShape = shape; buildHDMIMenu(view) }
+        for row in view.rows {
+            guard let items = hdmiRows[row.id] else { continue }
+            items.line.title = row.line; items.retry.isEnabled = row.canRetry
+            for (entry, level) in zip(items.options, [nil] + row.options) { entry.state = row.choice == level ? .on : .off }
         }
         waitReminder.isHidden = !view.waitApps.isEmpty
         let listed = waitMenu.items.compactMap { $0.representedObject as? String }
@@ -298,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func removeWaitApp(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { hdmi.removeWaitApp(id) } }
     @objc private func addWaitApps() {
         let panel = NSOpenPanel()
-        panel.message = "MonitorSwitch does not change the Blackmagic HDMI input on its own while these apps run, and asks before a change you make."
+        panel.message = "MonitorSwitch does not change an HDMI mode on its own while these apps run, and asks before a change you make."
         panel.prompt = "Add"; panel.allowedContentTypes = [.application]; panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         NSApp.activate(ignoringOtherApps: true)
@@ -311,11 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hdmi.addWaitApps(apps)
         if !refused.isEmpty { showError("Could not add \(ListFormatter.localizedString(byJoining: refused))", data: Data("MonitorSwitch cannot recognise when it is running.".utf8)) }
     }
-    @objc private func toggleHDMI() { shownHDMI.wish ? hdmi.turnOff() : hdmi.turnOn() }
-    @objc private func retryHDMI() { hdmi.turnOn() }
-    @objc private func chooseHDMIFormat(_ sender: NSMenuItem) {
-        if let format = (sender.representedObject as? String).flatMap(HDMIFormat.init) { hdmi.choose(format) }
-    }
+    @objc private func chooseHDMI(_ sender: NSMenuItem) { if let choice = sender.representedObject as? [String] { hdmi.choose(choice[0], HDMILevel(rawValue: choice[1])) } }
+    @objc private func retryHDMI(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { hdmi.retry(id) } }
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
         do {
@@ -376,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if shownHDMI.visible {
             fillHDMIMenu()
-            let entry = NSMenuItem(title: "Blackmagic HDMI", action: nil, keyEquivalent: "")
+            let entry = NSMenuItem(title: "HDMI Mode", action: nil, keyEquivalent: "")
             hdmiMenu.supermenu?.items.first { $0.submenu === hdmiMenu }?.submenu = nil
             entry.submenu = hdmiMenu; menu.addItem(entry); menu.addItem(.separator())
         }

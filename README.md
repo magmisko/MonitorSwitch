@@ -47,22 +47,25 @@ For monitors whose profile allows it (PG42UQ), **Disconnect Display** makes macO
 
 **If the screen stays dark, in this order:** 1. run `ddc-bridge reconnect-all` in Terminal (or choose **Reconnect Displays** in the menu); 2. replug the display cable once; 3. log out or restart.
 
-## Blackmagic HDMI input
+## HDMI mode
 
-A MacBook that feeds a Blackmagic DeckLink 8K Pro G2 over HDMI may agree on an HDMI 2.1 link that the card cannot capture: the Mac shows the display, the card gets no picture. **Blackmagic HDMI ▸ Send HDMI 2.0 to Blackmagic** hides HDMI 2.1 from the Mac for that one input and sets 1080p50 or 1080p60. The submenu appears only when a Blackmagic input is connected, the switch is on, or HDMI 2.0 was turned on since the Mac started. One Blackmagic input at a time is supported.
+Some HDMI devices announce more than they can handle, and the Mac always takes the best mode. A DeckLink 8K Pro G2 capture card, for example, gets no picture from a MacBook that uses HDMI 2.1. **HDMI Mode** in the menu limits an output as if you used an older cable: **Automatic**, **HDMI 2.0** or **HDMI 1.4**, for each connected HDMI device. Displays on DisplayPort or USB-C are not listed.
 
-- **While the switch is on**, MonitorSwitch checks the input after a display change, after a wake, when the app starts and when you open the menu, and turns HDMI 2.0 on again if it was lost. It does nothing while HDMI 2.0 works, so a recording is not interrupted. The app must be running; **Start at Login** is in the menu.
-- **The state line shows what the Mac reports.** When the switch is on but HDMI 2.0 is not, the menu bar icon gets a warning mark and **Try Again** appears. MonitorSwitch cannot see whether the card receives a picture.
-- **A change interrupts a recording** from that input for about 3 seconds. Under **Wait While These Apps Run**, add the apps you present or record with (choose an app in the list to remove it). While one of them runs, the automatic check waits and MonitorSwitch asks before a change you make. The list is empty at first and stays on your Mac.
-- **Turning it off** changes nothing on the link: HDMI 2.0 stays on for now. Replugging the cable or restarting the Mac should end it.
-- It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error. Only the display whose own EDID says Blackmagic is touched, never the built-in display or a monitor.
-- **If the input stays dark, in this order:** 1. **Try Again** in the submenu; 2. replug the HDMI cable once; 3. restart the Mac.
+- **Resolution and refresh rate stay in System Settings ▸ Displays.** macOS offers what fits the chosen mode. MonitorSwitch remembers what you set there and puts it back if it has to restore the mode.
+- **A lower mode starts at once**, with an interruption of about 3 seconds. **Automatic or a higher mode starts after you replug the HDMI cable** or restart the Mac.
+- **The choice is kept for that device.** MonitorSwitch restores it after a replug, a wake or a restart, and does nothing while it is active, so a recording is not interrupted. The app must be running; **Start at Login** is in the menu.
+- **Wait While These Apps Run:** add the apps you present or record with (choose an app in the list to remove it). While one of them runs, MonitorSwitch changes nothing on its own and asks before a change you make. The list is empty at first and stays on your Mac.
+- The menu bar icon gets a warning mark when a chosen mode is not active. MonitorSwitch cannot see whether the device receives a picture.
+- Another display must be on: MonitorSwitch does not change the only active display, because it could stay dark. Two devices of the same model cannot be told apart, so leave one connected.
+- It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error.
+- **Tested** with HDMI 2.0 on a DeckLink 8K Pro G2 and a MacBook Pro (M4 Max). HDMI 1.4, other devices and adapters are **not verified**.
+- **If the display stays dark, in this order:** 1. **Try Again** in the menu; 2. choose **Automatic** and replug the HDMI cable; 3. restart the Mac.
 
 For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 ```sh
 "/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" hdmi status
-"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" hdmi on 1080p60
+"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" hdmi limit BMD-0000 2.0   # the id comes from status
 ```
 
 ## Small by design

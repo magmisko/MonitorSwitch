@@ -2,226 +2,213 @@
 import Foundation
 
 let player = HDMIWaitApp(bundleID: "com.example.player", name: "Player"), recorder = HDMIWaitApp(bundleID: "com.example.recorder", name: "Recorder")
+let uhd = HDMIMode(width: 3840, height: 2160, pixelWidth: 3840, pixelHeight: 2160, refresh: 60), hd = HDMIMode(width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refresh: 60)
+
+struct Fake {
+    var id: String, name: String, level = "2.1", native = "2.1", limit: String? = nil, mode: HDMIMode? = uhd, dark = false, ambiguous = false, pending = false
+    var json: String {
+        let m = mode.map { "{\"width\":\($0.width),\"height\":\($0.height),\"pixelWidth\":\($0.pixelWidth),\"pixelHeight\":\($0.pixelHeight),\"refresh\":\($0.refresh)}" } ?? "null"
+        func text(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
+        return "{\"id\":\"\(id)\",\"name\":\"\(name)\",\"level\":\(text(level.isEmpty ? nil : level)),\"native\":\(text(native.isEmpty ? nil : native)),\"limit\":\(text(limit)),\"mode\":\(dark ? "null" : m),\"dark\":\(dark),\"ambiguous\":\(ambiguous),\"pending\":\(pending)}"
+    }
+}
+final class MemoryStore: HDMIStore { var choices: [String: HDMIChoice] = [:]; var waitApps = [player, recorder] }
 
 final class Rig {
-    var calls: [[String]] = [], waiting: [(Int32, String) -> Void] = []
+    var calls: [[String]] = [], waiting: [() -> Void] = []
     var asked: [[String]] = [], errors: [String] = [], told: [String] = [], observing: [Bool] = []
-    var live: [HDMIWaitApp] = [], answer = true, online = true, hint = false, auto = true
-    var code: Int32 = 0, sentence = "", state = Rig.frl()
-    var onSucceeds = true
+    var live: [HDMIWaitApp] = [], answer = true, external = true, auto = true
+    var code: Int32 = 0, sentence = "", unreadable = false
+    var devices = [Fake(id: "CARD", name: "Card"), Fake(id: "TV", name: "TV")]
     let store = MemoryStore()
     lazy var control: HDMIControl = {
         let c = HDMIControl(store: store)
         c.run = { [unowned self] args, done in
             calls.append(args)
-            if auto { answerCall(args, done) } else { waiting.append { _, _ in self.answerCall(args, done) } }
+            if auto { answerCall(args, done) } else { waiting.append { self.answerCall(args, done) } }
         }
-        c.displayOnline = { [unowned self] in online }
-        c.hintExists = { [unowned self] in hint }
+        c.mayHaveDevice = { [unowned self] in external }
         c.isRunning = { [unowned self] id in live.contains { $0.bundleID == id } }
-        c.confirm = { [unowned self] apps in asked.append(apps); return answer }
-        c.showError = { [unowned self] _, text in errors.append(text) }
-        c.tellOff = { [unowned self] in told.append("off") }
+        c.confirm = { [unowned self] device, apps in asked.append([device] + apps); return answer }
+        c.showError = { [unowned self] title, text in errors.append(title + ": " + text) }
+        c.tellReplug = { [unowned self] device, limit in told.append("\(device) \(limit.name)") }
         c.observe = { [unowned self] on in observing.append(on) }
         return c
     }()
     func answerCall(_ args: [String], _ done: (Int32, String) -> Void) {
-        if args[1] == "status" { done(0, state); return }
+        if args[1] == "status" { done(0, unreadable ? "nonsense" : "{\"devices\":[\(devices.map(\.json).joined(separator: ","))]}"); return }
         if code != 0 { done(code, sentence); return }
-        if onSucceeds, !state.contains("\"inForce\":true") || args[1] == "on" { state = Rig.inForce(args[2] == "1080p50" ? 50 : 60) }
+        if let i = devices.firstIndex(where: { $0.id == args[2] }) {
+            if devices[i].level > args[3] || devices[i].dark { devices[i].level = args[3]; devices[i].limit = args[3] }
+            devices[i].dark = false; devices[i].pending = false
+        }
         done(0, "{}")
     }
-    func release() { let w = waiting; waiting = []; for f in w { f(0, "") } }
+    func release() { let w = waiting; waiting = []; for f in w { f() } }
+    func drain() { while !waiting.isEmpty { release() } }
+    func chose(_ id: String, _ limit: HDMILevel, _ mode: HDMIMode? = nil) { store.choices[id] = HDMIChoice(name: id == "CARD" ? "Card" : "TV", limit: limit, mode: mode) }
+    func replug(_ i: Int = 0) { devices[i].level = devices[i].native; devices[i].limit = nil }
+    func row(_ id: String = "CARD") -> HDMIRow { control.view.rows.first { $0.id == id } ?? HDMIRow(id: "", name: "missing", choice: nil) }
     var verbs: [String] { calls.map { $0[1] } }
-
-    static func json(_ present: Bool, _ applied: Bool, _ frl: String, _ inForce: Bool, _ mode: String, _ formats: String = "\"1080p50\",\"1080p60\"", input: Bool = true) -> String {
-        "{\"applied\":\(applied),\"displayID\":2,\"formats\":[\(formats)],\"input\":\(input),\"frl\":\(frl),\"inForce\":\(inForce),\"mode\":\(mode),\"present\":\(present)}"
-    }
-    static func mode(_ w: Int, _ h: Int, _ hz: Double, _ pw: Int? = nil, _ ph: Int? = nil) -> String {
-        "{\"width\":\(w),\"height\":\(h),\"pixelWidth\":\(pw ?? w),\"pixelHeight\":\(ph ?? h),\"refresh\":\(hz)}"
-    }
-    static func frl(applied: Bool = false) -> String { json(true, applied, "5", false, mode(3840, 2160, 60, 7680, 4320)) }
-    static func inForce(_ hz: Double, _ h: Int = 1080) -> String { json(true, true, "0", true, mode(1920, h, hz)) }
-    static func hdmi20() -> String { json(true, false, "0", false, mode(1920, 1080, 50)) }
-    static func absent(applied: Bool, input: Bool = false) -> String { json(false, applied, "null", false, "null", "", input: input) }
+    var changes: [String] { calls.filter { $0[1] != "status" }.map { $0.dropFirst().joined(separator: " ") } }
 }
-final class MemoryStore: HDMIStore { var wish = false; var format = HDMIFormat.p60; var waitApps = [player, recorder] }
 
 var failures = 0
 func check(_ ok: Bool, _ what: String, line: Int = #line) { if !ok { failures += 1; print("FAIL line \(line): \(what)") } }
 func equal<T: Equatable>(_ a: T, _ b: T, line: Int = #line) { check(a == b, "\(a) != \(b)", line: line) }
 func test(_ name: String, _ body: () -> Void) { let before = failures; body(); print(failures == before ? "ok   \(name)" : "BAD  \(name)") }
 
-test("C1 nothing at all without a Blackmagic display") {
-    let r = Rig(); r.online = false
-    r.control.start(); r.control.refresh(); r.control.displaysChanged()
+test("C1 nothing at all without an external display") {
+    let r = Rig(); r.external = false; r.control.start(); r.control.refresh(); r.control.displaysChanged()
     equal(r.calls, []); equal(r.observing, [false]); check(!r.control.view.visible, "hidden"); check(!r.control.view.badge, "no badge")
 }
-test("C2 off with a Blackmagic display: status only, never a change") {
-    let r = Rig(); r.control.start(); r.control.refresh(); r.control.displaysChanged()
-    equal(r.verbs, ["status"]); equal(r.control.view.line, "Off · Mac uses HDMI 2.1"); check(r.control.view.visible, "visible"); check(!r.control.view.badge, "no badge")
+test("C2 every HDMI device gets its own choice; without a choice only reads, never a change") {
+    let r = Rig(); r.control.start(); r.control.refresh(); r.control.displaysChanged(); equal(r.changes, []); equal(r.verbs.count, 2)
+    equal(r.control.view.rows.map(\.name), ["Card", "TV"]); equal(r.row().options, [.v20, .v14]); equal(r.row().choice, nil)
+    equal(r.row().line, "Up to HDMI 2.1 · 3840 x 2160 at 60 Hz"); check(!r.control.view.badge, "no badge"); check(!r.row().canRetry, "nothing to retry")
 }
-test("C3 turning on applies, stores the wish, observes, reads the state back") {
-    let r = Rig(); r.control.refresh(); r.control.turnOn()
-    equal(r.calls.map { $0.joined(separator: " ") }, ["hdmi status", "hdmi status", "hdmi on 1080p60", "hdmi status"])
-    check(r.store.wish, "wish"); equal(r.observing.last, true)
-    equal(r.control.view.line, "On · HDMI 2.0 · 1920 x 1080 at 60 Hz"); check(!r.control.view.badge, "no badge"); equal(r.asked.count, 0)
+test("C3 an external display that is not HDMI shows no menu") {
+    let r = Rig(); r.devices = []; r.control.start(); check(!r.control.view.visible, "hidden")
 }
-test("C4 launch with the switch on runs ensure once") {
-    let r = Rig(); r.store.wish = true; r.control.start()
-    equal(r.verbs, ["ensure", "status"]); equal(r.observing, [true])
+test("C4 a choice changes that device only, and is stored and watched") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20)
+    equal(r.changes, ["limit CARD 2.0"]); equal(r.store.choices.keys.sorted(), ["CARD"]); equal(r.observing.last, true); equal(r.asked.count, 0); equal(r.told, [])
+    equal(r.row().line, "Limited to HDMI 2.0 · 3840 x 2160 at 60 Hz"); equal(r.row().choice, .v20); equal(r.row("TV").line, "Up to HDMI 2.1 · 3840 x 2160 at 60 Hz"); check(!r.control.view.badge, "no badge")
 }
-test("C5 a burst of events is one running helper and at most one queued") {
-    let r = Rig(); r.store.wish = true; r.auto = false; r.control.start()
-    for _ in 0..<8 { r.control.displaysChanged() }
-    equal(r.verbs, ["ensure"])
-    while !r.waiting.isEmpty { r.release() }
-    equal(r.verbs.filter { $0 == "ensure" }.count, 2)
+test("C5 a choice names no resolution; the one from System Settings is remembered") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); equal(r.store.choices["CARD"]?.mode, uhd)
+    r.devices[0].mode = hd; r.control.displaysChanged(); equal(r.store.choices["CARD"]?.mode, hd); equal(r.changes.count, 1); check(!r.control.view.badge, "no badge")
+    equal(r.row().line, "Limited to HDMI 2.0 · 1920 x 1080 at 60 Hz")
 }
-test("C6 a chosen app: a manual change asks, Cancel changes nothing") {
-    let r = Rig(); r.live = [recorder]; r.answer = false; r.control.refresh(); r.control.turnOn()
-    equal(r.asked, [["Recorder"]]); check(!r.verbs.contains("on"), "no change"); check(!r.store.wish, "wish stays off")
-    r.store.wish = true; r.control.choose(.p50); equal(r.store.format, .p60); check(!r.verbs.contains("on"), "no change")
+test("C6 after a replug the limit comes back with the remembered resolution") {
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.devices[0].mode = hd; r.control.start()
+    equal(r.changes, ["ensure CARD 2.0 --mode 3840x2160/3840x2160@60.0"])
 }
-test("C7 a chosen app: no question when nothing would change") {
-    let r = Rig(); r.live = [recorder]; r.state = Rig.inForce(60); r.control.refresh(); r.control.turnOn()
-    equal(r.asked.count, 0); check(r.store.wish, "wish")
+test("C7 the resolution of the link without the limit is never remembered") {
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.code = 10; r.sentence = "gone"; r.devices[0].mode = hd; r.control.start(); equal(r.store.choices["CARD"]?.mode, uhd)
 }
-test("C8 the automatic apply is skipped while Player runs, and it shows") {
-    let r = Rig(); r.store.wish = true; r.live = [player]; r.control.start()
-    equal(r.verbs, ["status"]); equal(r.control.view.line, "Not active · waiting while Player is running"); check(r.control.view.badge, "badge")
-    r.live = []; r.control.appQuit(player.bundleID); check(r.verbs.contains("ensure"), "applied after it quit"); check(!r.control.view.badge, "badge gone")
+test("C8 two limited devices are restored one after the other") {
+    let r = Rig(); r.chose("CARD", .v20); r.chose("TV", .v14); r.auto = false; r.control.start(); r.release(); equal(r.verbs, ["status", "ensure"]); r.drain()
+    equal(r.changes, ["ensure CARD 2.0", "ensure TV 1.4"]); check(!r.control.view.badge, "no badge")
 }
-test("C9 Player running with the override in force: no skip, no badge") {
-    let r = Rig(); r.store.wish = true; r.live = [player]; r.state = Rig.inForce(60); r.control.start()
-    equal(r.verbs, ["status"]); check(!r.control.view.badge, "no badge"); check(r.control.view.line.hasPrefix("On"), r.control.view.line)
+test("C9 a burst of events is one running helper and at most one waiting read") {
+    let r = Rig(); r.chose("CARD", .v20); r.auto = false; r.control.start(); for _ in 0..<8 { r.control.displaysChanged() }
+    equal(r.verbs, ["status"]); r.drain(); equal(r.changes, ["ensure CARD 2.0"]); equal(r.verbs.filter { $0 == "status" }.count, 2)
 }
-test("C10 every chosen app holds back the automatic apply, an app that is not chosen never does") {
-    let r = Rig(); r.store.wish = true; r.live = [recorder]; r.control.start(); equal(r.verbs, ["status"]); equal(r.asked.count, 0)
-    let other = Rig(); other.store.waitApps = []; other.store.wish = true; other.live = [player, recorder]; other.control.start()
-    equal(other.verbs, ["ensure", "status"]); other.state = Rig.frl(); other.control.turnOn(); equal(other.asked.count, 0)
+test("C10 while the limit is in force events change nothing") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.calls = []; for _ in 0..<3 { r.control.displaysChanged(); r.control.refresh() }; equal(r.changes, [])
 }
-test("C11 off makes no change call, stops observing and says what stays") {
-    let r = Rig(); r.control.refresh(); r.control.turnOn(); r.calls = []; r.control.turnOff()
-    equal(r.verbs, ["status"]); check(!r.store.wish, "wish off"); equal(r.observing.last, false); equal(r.told, ["off"])
-    equal(r.control.view.line, "Off · HDMI 2.0 still on"); check(!r.control.view.badge, "no badge")
-    r.calls = []; r.control.displaysChanged(); equal(r.calls, [])
+test("C11 Automatic makes no change, stops watching and says that a replug is needed") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.calls = []; r.control.choose("CARD", nil)
+    equal(r.verbs, ["status"]); equal(r.store.choices, [:]); equal(r.observing.last, false); equal(r.told, ["Card HDMI 2.0"])
+    equal(r.row().line, "HDMI 2.0 until you replug the cable · 3840 x 2160 at 60 Hz"); check(!r.control.view.badge, "no badge"); equal(r.row().choice, nil)
+    r.calls = []; r.control.displaysChanged(); equal(r.calls, []); r.replug(); r.control.refresh(); equal(r.row().line, "Up to HDMI 2.1 · 3840 x 2160 at 60 Hz"); equal(r.told.count, 1)
 }
-test("C12 off while an event waits cancels it") {
-    let r = Rig(); r.store.wish = true; r.auto = false; r.control.start(); r.control.displaysChanged(); r.control.turnOff()
-    while !r.waiting.isEmpty { r.release() }
-    equal(r.verbs.filter { $0 != "status" }, ["ensure"])
+test("C12 Automatic for one device keeps watching the other") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.control.choose("TV", .v20); r.control.choose("CARD", nil); equal(r.observing.last, true); equal(r.store.choices.keys.sorted(), ["TV"])
 }
-test("C13 a manual failure shows the helper's sentence and keeps the wish visible") {
-    let r = Rig(); r.control.refresh(); r.code = 10; r.sentence = "The Blackmagic input did not come back."; r.state = Rig.absent(applied: true); r.control.turnOn()
-    equal(r.errors, [r.sentence]); check(r.store.wish, "wish"); check(r.control.view.badge, "badge"); equal(r.control.view.line, "Not active · The Blackmagic input did not come back.")
+test("C13 a lower choice is applied now, a higher one waits for a replug and says so") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.control.choose("CARD", .v14); equal(r.changes.last, "limit CARD 1.4 --mode 3840x2160/3840x2160@60.0"); equal(r.told, [])
+    r.calls = []; r.control.choose("CARD", .v20); equal(r.changes, []); equal(r.told, ["Card HDMI 1.4"]); equal(r.row().choice, .v20); check(!r.control.view.badge, "no badge")
+    equal(r.row().line, "HDMI 1.4 until you replug the cable · 3840 x 2160 at 60 Hz"); r.replug(); r.control.displaysChanged(); equal(r.row().line, "Limited to HDMI 2.0 · 3840 x 2160 at 60 Hz")
 }
-test("C14 an automatic failure never opens an alert, it shows in the menu and the icon") {
-    let r = Rig(); r.store.wish = true; r.code = 13; r.sentence = "HDMI 2.0 could not be kept on. Replug the HDMI cable."; r.control.start()
-    equal(r.errors, []); check(r.control.view.badge, "badge"); equal(r.control.view.line, "Not active · " + r.sentence); check(r.control.view.canRetry, "retry offered")
+test("C14 a device that offers no more needs no change") {
+    let r = Rig(); r.devices[0].level = "2.0"; r.devices[0].native = "2.0"; r.control.start(); equal(r.row().options, [.v20, .v14]); r.control.choose("CARD", .v20)
+    equal(r.changes, []); equal(r.told, []); equal(r.row().line, "Up to HDMI 2.0 · 3840 x 2160 at 60 Hz"); check(!r.control.view.badge, "no badge")
 }
-test("C15 a format the Mac does not offer goes back to the old one") {
-    let r = Rig(); r.control.refresh(); r.control.turnOn(); r.code = 12; r.sentence = "The Mac does not offer 1080p50 for this input."; r.control.choose(.p50)
-    equal(r.store.format, .p60); equal(r.errors.count, 1); check(r.control.view.line.hasPrefix("On"), r.control.view.line)
+test("C15 choices above the device are not offered, except the one already chosen") {
+    let r = Rig(); r.devices[0].level = "1.4"; r.devices[0].native = "1.4"; r.control.start(); equal(r.row().options, [.v14]); r.chose("CARD", .v20); equal(r.row().options, [.v20, .v14])
 }
-test("C16 a format chosen while off is only stored") {
-    let r = Rig(); r.control.refresh(); r.calls = []; r.control.choose(.p50); equal(r.store.format, .p50); equal(r.calls, []); equal(r.asked.count, 0)
+test("C16 a chosen app: a manual change asks, Cancel brings the old choice back") {
+    let r = Rig(); r.live = [recorder]; r.answer = false; r.control.start(); r.control.choose("CARD", .v20)
+    equal(r.asked, [["Card", "Recorder"]]); equal(r.changes, []); equal(r.store.choices, [:]); equal(r.observing.last, false); check(!r.control.view.badge, "no badge")
+    r.live = []; r.control.choose("CARD", .v20); r.live = [recorder]; r.control.choose("CARD", .v14); equal(r.row().choice, .v20); equal(r.observing.last, true); equal(r.changes.count, 1)
 }
-test("C17 a mode changed elsewhere is shown, not fought") {
-    let r = Rig(); r.store.wish = true; r.state = Rig.inForce(60, 1200); r.onSucceeds = false; r.control.start()
-    equal(r.control.view.line, "On · HDMI 2.0 · 1920 x 1200 at 60 Hz, not 1080p60"); check(r.control.view.badge, "badge"); check(r.control.view.canRetry, "retry offered")
+test("C17 a chosen app and a yes: the change goes through") {
+    let r = Rig(); r.live = [player, recorder]; r.control.start(); r.control.choose("CARD", .v20); equal(r.asked, [["Card", "Player", "Recorder"]]); equal(r.changes, ["limit CARD 2.0"])
 }
-test("C18 a device without HDMI 2.1 needs nothing") {
-    let r = Rig(); r.store.wish = true; r.state = Rig.hdmi20(); r.onSucceeds = false; r.control.start()
-    equal(r.control.view.line, "Not needed, already HDMI 2.0 · 1920 x 1080 at 50 Hz, not 1080p60"); check(!r.control.view.badge, "no badge")
+test("C18 no question when nothing would change") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.live = [recorder]; r.control.choose("CARD", .v20); r.control.choose("CARD", nil); equal(r.asked.count, 0)
 }
-test("C19 switch on, no Blackmagic input: no badge until it was used since the Mac started") {
-    let r = Rig(); r.store.wish = true; r.online = false; r.code = 3; r.sentence = "No Blackmagic HDMI input is online."; r.state = Rig.absent(applied: false); r.control.start()
-    equal(r.control.view.line, "Not active · Blackmagic input not detected"); check(!r.control.view.badge, "no badge"); check(r.control.view.visible, "visible")
-    r.state = Rig.absent(applied: true); r.control.displaysChanged(); check(r.control.view.badge, "badge")
+test("C19 the question is decided on a state read for that click") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.replug(); r.live = [player]; r.answer = false; r.calls = []; r.control.choose("CARD", .v20); equal(r.asked.count, 1); equal(r.changes, [])
 }
-test("C20 an unreadable state is said, not hidden") {
-    let r = Rig(); r.state = "nonsense"; r.control.refresh(); equal(r.control.view.line, "HDMI state unavailable")
-    r.store.wish = true; r.control.refresh(); check(r.control.view.badge, "badge")
+test("C20 the automatic change waits while a chosen app runs, shows it, and happens when it quits") {
+    let r = Rig(); r.chose("CARD", .v20); r.live = [player]; r.control.start(); equal(r.changes, []); equal(r.asked.count, 0)
+    equal(r.row().line, "Waiting while Player is running · up to HDMI 2.1"); check(r.control.view.badge, "badge")
+    r.live = []; r.control.appQuit("com.example.other"); r.control.appQuit(nil); equal(r.changes, []); r.control.appQuit(player.bundleID); equal(r.changes, ["ensure CARD 2.0"]); check(!r.control.view.badge, "badge gone")
 }
-test("C21 a manual change during a running helper is not lost") {
-    let r = Rig(); r.auto = false; r.control.refresh(); r.control.turnOn()
-    while !r.waiting.isEmpty { r.release() }
-    equal(r.verbs, ["status", "status", "on", "status"])
+test("C21 an app that is not chosen holds nothing back") {
+    let r = Rig(); r.store.waitApps = []; r.chose("CARD", .v20); r.live = [player]; r.control.start(); equal(r.changes, ["ensure CARD 2.0"]); r.control.choose("TV", .v20); equal(r.asked.count, 0)
 }
-test("C22 a hint of this start keeps the menu when the input is gone") {
-    let r = Rig(); r.online = false; r.hint = true; r.state = Rig.absent(applied: true); r.control.refresh()
-    check(r.control.view.visible, "visible"); equal(r.control.view.line, "Off · Blackmagic input not detected")
+test("C22 a manual failure shows the helper's sentence and keeps the choice visible") {
+    let r = Rig(); r.control.start(); r.code = 10; r.sentence = "The display did not come back."; r.control.choose("CARD", .v20)
+    equal(r.errors, ["Could not set Card to HDMI 2.0: " + r.sentence]); equal(r.row().choice, .v20); equal(r.row().line, r.sentence); check(r.control.view.badge, "badge"); check(r.row().canRetry, "retry")
+    r.code = 0; r.control.retry("CARD"); check(!r.control.view.badge, "badge gone"); equal(r.row().line, "Limited to HDMI 2.0 · 3840 x 2160 at 60 Hz")
 }
-test("C23 only offered formats are listed while HDMI 2.0 is on") {
-    let r = Rig(); r.state = Rig.json(true, true, "0", true, Rig.mode(1920, 1080, 60), "\"1080p60\""); r.control.refresh()
-    equal(r.control.view.formats, [.p60])
+test("C23 a device that did not come back stays in the menu with the reason") {
+    let r = Rig(); r.control.start(); r.code = 10; r.sentence = "gone"; r.auto = false; r.control.choose("CARD", .v20); r.release(); r.devices.removeFirst(); r.drain()
+    equal(r.row().line, "gone"); check(r.control.view.badge, "badge"); r.control.choose("CARD", nil); r.drain(); equal(r.control.view.rows.map(\.id), ["TV"]); check(!r.control.view.badge, "badge gone")
 }
-test("C24 a format change with a chosen app and a yes goes through") {
-    let r = Rig(); r.control.refresh(); r.control.turnOn(); r.live = [player, recorder]; r.control.choose(.p50)
-    equal(r.asked, [["Player", "Recorder"]]); equal(r.calls.filter { $0[1] == "on" }.last ?? [], ["hdmi", "on", "1080p50"]); equal(r.control.view.line, "On · HDMI 2.0 · 1920 x 1080 at 50 Hz")
+test("C24 an automatic failure never opens an alert and is not repeated by opening the menu") {
+    let r = Rig(); r.chose("CARD", .v20); r.code = 13; r.sentence = "Replug the HDMI cable."; r.control.start(); equal(r.errors, []); equal(r.row().line, r.sentence); check(r.control.view.badge, "badge")
+    r.calls = []; r.control.refresh(); equal(r.verbs, ["status"]); r.control.displaysChanged(); equal(r.changes, ["ensure CARD 2.0"])
 }
-test("C25 the question is decided on a state read for that click, not on an old one") {
-    let r = Rig(); r.state = Rig.inForce(60); r.control.refresh()
-    r.state = Rig.frl(applied: true); r.live = [player]; r.answer = false; r.control.turnOn()  // the cable was replugged since
-    equal(r.asked, [["Player"]]); check(!r.verbs.contains("on"), "no change")
+test("C25 opening the menu repairs a loss that sent no notification") {
+    let r = Rig(); r.chose("CARD", .v20); r.control.start(); r.replug(); r.calls = []; r.control.refresh(); equal(r.verbs, ["status", "ensure", "status"]); check(!r.control.view.badge, "no badge")
 }
-test("C26 a dark input offers Try Again, and it is applied") {
-    let r = Rig(); r.store.wish = true; r.state = Rig.absent(applied: true, input: true); r.code = 3; r.sentence = "x"; r.control.start()
-    equal(r.control.view.line, "Not active · the Blackmagic input is dark"); check(r.control.view.badge, "badge"); check(r.control.view.canRetry, "retry")
-    r.code = 0; r.control.turnOn(); check(r.verbs.contains("on"), "applied"); check(!r.control.view.badge, "no badge")
+test("C26 printing the menu changes nothing") {
+    let r = Rig(); r.chose("CARD", .v20); r.control.readOnly = true; r.control.refresh(); r.control.displaysChanged(); equal(r.changes, []); check(r.control.view.badge, "badge"); equal(r.row().line, "Not limited · up to HDMI 2.1 · 3840 x 2160 at 60 Hz")
 }
-test("C27 a chosen app quitting always checks again, also after an unreadable state") {
-    let r = Rig(); r.store.wish = true; r.live = [player]; r.state = "nonsense"; r.control.start()
-    r.live = []; r.state = Rig.frl(); r.control.appQuit(player.bundleID); check(r.verbs.contains("ensure"), "ensure")
+test("C27 a dark input: said, never touched on its own, brought back by a click without a question") {
+    let r = Rig(); r.chose("CARD", .v20); r.devices[0].dark = true; r.live = [player]; r.control.start(); equal(r.changes, []); equal(r.row().line, "Connected, but the Mac shows no display for it"); check(r.control.view.badge, "badge")
+    r.answer = false; r.control.retry("CARD"); equal(r.asked.count, 0); equal(r.changes, ["limit CARD 2.0"]); check(!r.control.view.badge, "no badge")
+    let other = Rig(); other.devices[0].dark = true; other.control.start(); equal(other.row().line, "Connected, but the Mac shows no display for it"); check(!other.control.view.badge, "not ours")
 }
-test("C28 off during an automatic apply: said after it, from the real state") {
-    let r = Rig(); r.store.wish = true; r.auto = false; r.control.start(); r.control.turnOff(); equal(r.told, [])
-    while !r.waiting.isEmpty { r.release() }
-    equal(r.told, ["off"]); check(!r.store.wish, "stays off")
+test("C28 a change that stopped halfway is finished") {
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.devices[0].level = "2.0"; r.devices[0].limit = "2.0"; r.devices[0].pending = true; r.devices[0].mode = hd; r.control.start()
+    equal(r.changes, ["ensure CARD 2.0 --mode 3840x2160/3840x2160@60.0"])
 }
-test("C29 off during a manual on that fails: the error only") {
-    let r = Rig(); r.auto = false; r.control.turnOn(); r.release(); equal(r.verbs, ["status", "on"]); r.control.turnOff()
-    r.code = 10; r.sentence = "gone"; r.state = Rig.absent(applied: true); while !r.waiting.isEmpty { r.release() }
-    equal(r.errors, ["gone"]); equal(r.told, []); check(!r.store.wish, "stays off")
+test("C29 two devices of one model are said and never changed on their own") {
+    let r = Rig(); r.chose("CARD", .v20); r.devices[0].ambiguous = true; r.control.start(); equal(r.changes, []); equal(r.row().line, "Two devices of this model are connected"); check(r.control.view.badge, "badge")
+    r.devices[0].level = "2.0"; r.devices[0].mode = hd; r.control.displaysChanged(); equal(r.store.choices["CARD"]?.mode, nil)
 }
-test("C30 off before the change of a click has begun cancels it") {
-    let r = Rig(); r.auto = false; r.control.turnOn(); r.control.turnOff(); while !r.waiting.isEmpty { r.release() }
-    check(!r.verbs.contains("on"), "no change"); check(!r.store.wish, "off")
+test("C30 an unreadable device and an unreadable state are said, not hidden") {
+    let r = Rig(); r.devices[0].level = ""; r.devices[0].native = ""; r.control.start(); equal(r.row().line, "This device’s HDMI data cannot be read"); check(!r.control.view.badge, "nothing chosen")
+    r.chose("CARD", .v20); r.control.displaysChanged(); equal(r.changes, []); check(r.control.view.badge, "badge")
+    r.unreadable = true; r.control.refresh(); equal(r.control.view.error, "HDMI state unavailable"); check(r.control.view.badge, "badge"); check(r.control.view.visible, "visible")
+    r.store.choices = [:]; check(!r.control.view.visible, "no noise without a choice")
 }
-test("C31 opening the menu repairs a loss that sent no notification") {
-    let r = Rig(); r.store.wish = true; r.control.start(); r.state = Rig.frl(applied: true); r.calls = []; r.control.refresh()
-    equal(r.verbs, ["status", "ensure", "status"]); check(!r.control.view.badge, "no badge")
-    r.code = 13; r.sentence = "Replug"; r.state = Rig.frl(applied: true); r.control.refresh(); r.calls = []; r.control.refresh()
-    equal(r.verbs, ["status"])  // a known failure is not repeated by opening the menu
+test("C31 an unplugged device leaves the menu and warns about nothing; its choice stays") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); let card = r.devices.removeFirst(); r.control.displaysChanged(); equal(r.control.view.rows.map(\.id), ["TV"]); check(!r.control.view.badge, "no badge")
+    r.devices = [card]; r.replug(); r.calls = []; r.control.displaysChanged(); equal(r.changes, ["ensure CARD 2.0 --mode 3840x2160/3840x2160@60.0"])
 }
-test("C32 a format picked for a device that is already HDMI 2.0 asks when it changes the mode") {
-    let r = Rig(); r.state = Rig.hdmi20(); r.live = [recorder]; r.answer = false; r.control.turnOn(); equal(r.asked.count, 1)
-    r.store.format = .p50; r.control.turnOn(); equal(r.asked.count, 1)
+test("C32 Automatic during a running automatic change: explained after it, never applied again") {
+    let r = Rig(); r.chose("CARD", .v20); r.auto = false; r.control.start(); r.release(); equal(r.verbs, ["status", "ensure"]); r.control.choose("CARD", nil); equal(r.told, []); r.drain()
+    equal(r.told, ["Card HDMI 2.0"]); equal(r.changes.count, 1); equal(r.store.choices, [:]); check(!r.control.view.badge, "no badge")
 }
-test("C33 a hint of this start shows the menu before the state is read") {
-    let r = Rig(); r.online = false; r.hint = true; check(r.control.view.visible, "visible")
+test("C33 Automatic before the change of a click has begun cancels it") {
+    let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.control.choose("CARD", nil); r.drain(); equal(r.changes, []); equal(r.store.choices, [:])
 }
-test("C34 adding apps: sorted by name, each once, shown in the view") {
-    let r = Rig(); r.store.waitApps = []; check(r.control.view.waitApps.isEmpty, "empty at first")
-    r.control.addWaitApps([recorder, player, player]); r.control.addWaitApps([HDMIWaitApp(bundleID: player.bundleID, name: "Renamed")])
-    equal(r.store.waitApps, [player, recorder]); equal(r.control.view.waitApps, [player, recorder]); equal(r.calls, [])
+test("C34 a second choice before the first has begun wins, and Cancel then returns to the start") {
+    let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.control.choose("CARD", .v14); r.drain(); equal(r.changes, ["limit CARD 1.4"])
+    let c = Rig(); c.control.start(); c.auto = false; c.live = [player]; c.answer = false; c.control.choose("CARD", .v20); c.control.choose("CARD", .v14); c.drain(); equal(c.asked.count, 1); equal(c.store.choices, [:]); equal(c.changes, [])
 }
-test("C35 removing the app that held the apply back applies now") {
-    let r = Rig(); r.store.wish = true; r.live = [player]; r.control.start(); equal(r.verbs, ["status"])
-    r.control.removeWaitApp(player.bundleID); equal(r.store.waitApps, [recorder]); check(r.verbs.contains("ensure"), "applied"); check(!r.control.view.badge, "no badge")
+test("C35 choices for two devices in a row are both applied") {
+    let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.control.choose("TV", .v14); r.drain(); equal(r.changes, ["limit CARD 2.0", "limit TV 1.4"])
 }
-test("C36 changing the list makes no helper call when nothing waits") {
-    let r = Rig(); r.control.removeWaitApp(player.bundleID); equal(r.calls, [])
-    r.store.wish = true; r.control.start(); r.calls = []; r.control.removeWaitApp(recorder.bundleID); equal(r.calls, [])
+test("C36 while a click works only that device says so") {
+    let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); equal(r.row().line, "Working…"); check(r.row("TV").line.hasPrefix("Up to"), r.row("TV").line); r.drain(); check(r.row().line.hasPrefix("Limited"), r.row().line)
 }
-test("C37 only a chosen app that quits starts a check") {
-    let r = Rig(); r.store.wish = true; r.control.start(); r.calls = []
-    r.control.appQuit("com.example.other"); r.control.appQuit(nil); equal(r.calls, [])
-    r.control.appQuit(recorder.bundleID); equal(r.verbs, ["ensure", "status"])
+test("C37 adding apps: sorted by name, each once, shown in the view, redrawn") {
+    let r = Rig(); var redraws = 0; r.store.waitApps = []; r.control.changed = { redraws += 1 }
+    r.control.addWaitApps([recorder, player, player]); r.control.addWaitApps([HDMIWaitApp(bundleID: player.bundleID, name: "Renamed")]); equal(r.control.view.waitApps, [player, recorder]); equal(r.calls, []); equal(redraws, 2)
 }
-test("C38 changing the list redraws the menu") {
-    let r = Rig(); var redraws = 0; r.control.changed = { redraws += 1 }
-    r.control.removeWaitApp(player.bundleID); equal(redraws, 1); r.control.addWaitApps([player]); equal(redraws, 2)
+test("C38 removing the app that held a change back applies it now; any other removal does nothing") {
+    let r = Rig(); r.chose("CARD", .v20); r.live = [player]; r.control.start(); r.control.removeWaitApp(player.bundleID); equal(r.store.waitApps, [recorder]); equal(r.changes, ["ensure CARD 2.0"])
+    r.calls = []; r.control.removeWaitApp(recorder.bundleID); equal(r.calls, [])
+}
+test("C39 a resolution is shown with its real rate") {
+    equal(HDMIMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refresh: 59.94).text, "1920 x 1080 at 59.94 Hz")
 }
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)
