@@ -163,6 +163,7 @@ test("C26 printing the menu changes nothing") {
 test("C27 a dark input: said, never touched on its own, brought back by a click without a question") {
     let r = Rig(); r.chose("CARD", .v20); r.devices[0].dark = true; r.live = [player]; r.control.start(); equal(r.changes, []); equal(r.row().line, "Connected, but the Mac shows no display for it"); check(r.control.view.badge, "badge")
     r.answer = false; r.control.retry("CARD"); equal(r.asked.count, 0); equal(r.changes, ["limit CARD 2.0"]); check(!r.control.view.badge, "no badge")
+    let free = Rig(); free.chose("CARD", .v20); free.devices[0].dark = true; free.control.start(); free.control.displaysChanged(); free.control.refresh(); equal(free.changes, [])
     let other = Rig(); other.devices[0].dark = true; other.control.start(); equal(other.row().line, "Connected, but the Mac shows no display for it"); check(!other.control.view.badge, "not ours")
 }
 test("C28 a change that stopped halfway is finished") {
@@ -189,6 +190,7 @@ test("C32 Automatic during a running automatic change: explained after it, never
 }
 test("C33 Automatic before the change of a click has begun cancels it") {
     let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.control.choose("CARD", nil); r.drain(); equal(r.changes, []); equal(r.store.choices, [:])
+    r.calls = []; r.control.choose("TV", .v14); r.control.choose("CARD", .v20); r.control.choose("CARD", nil); r.drain(); equal(r.changes, ["limit TV 1.4"]); equal(r.verbs, ["status", "limit", "status"])
 }
 test("C34 a second choice before the first has begun wins, and Cancel then returns to the start") {
     let r = Rig(); r.control.start(); r.auto = false; r.control.choose("CARD", .v20); r.control.choose("CARD", .v14); r.drain(); equal(r.changes, ["limit CARD 1.4"])

@@ -142,6 +142,14 @@ class HdmiPolicyTests(unittest.TestCase):
             self.assertEqual(self.status([BUILTIN, monitor()], [service(monitor_edid(), transport=transport)]), [])
             self.refused(3, [BUILTIN, monitor()], [service(monitor_edid(), transport=transport)], 'limit', MONITOR, '2.0')
 
+    def test_another_model_of_the_same_maker_is_another_display(self):
+        other = display(9, ACME, 0x9999, modes=MODES, currentMode=HD50)
+        for displays in ([BUILTIN, other, monitor()], [BUILTIN, monitor(), other]):
+            found = self.status(displays, [service(monitor_edid())])
+            self.assertEqual([(d['id'], d['ambiguous'], d['mode']) for d in found], [(MONITOR, False, UHD60)])
+            self.assertEqual(self.ok(displays, [service(monitor_edid())], 'limit', MONITOR, '2.0')['displayID'], 8)
+        self.assertTrue(self.status([BUILTIN, other], [service(monitor_edid())])[0]['dark'])
+
     def test_an_internal_service_and_the_built_in_display_are_never_a_target(self):
         self.refused(3, None, [service(location='Embedded')], 'limit', CARD, '2.0')
         fake = display(1, BMD, 0, builtin=True, modes=MODES, currentMode=WUXGA)
