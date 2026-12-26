@@ -33,20 +33,29 @@ ddc-bridge status PROFILE [--is connected|disconnected|absent]   # exit 0 or 1 w
 ddc-bridge disconnect PROFILE [--dry-run]
 ddc-bridge reconnect PROFILE
 ddc-bridge reconnect-all
+ddc-bridge hdmi strip IN OUT          # file only: hide HDMI 2.1 FRL in a Blackmagic EDID
+ddc-bridge hdmi status                # Blackmagic input present, FRL in the live EDID, override in force, current mode
+ddc-bridge hdmi on 1080p50|1080p60 [--dry-run]    # apply if needed, set the exact mode, verify
+ddc-bridge hdmi ensure 1080p50|1080p60            # same; does nothing to a link that is already in force, except finish a mode an apply left open
+ddc-bridge hdmi reset                 # CLI only: give the Mac the real EDID back (the display may need a cable replug)
 ```
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | State reached and verified |
 | 2 | Usage, bad catalog, or profile without `disconnect` |
-| 3 | That monitor is neither online nor known as disconnected |
-| 6 | Several supported monitors |
-| 8 | Refused for safety (no other real active display would remain, or built-in display) |
-| 9 | Private call missing or returned an error |
-| 10 | Call accepted but the state was not reached in time |
+| 3 | That monitor is neither online nor known as disconnected (`hdmi`: no Blackmagic input) |
+| 6 | Several supported monitors (`hdmi`: several Blackmagic inputs) |
+| 8 | Refused for safety (no other real active display would remain, or built-in display; `hdmi`: also an EDID that is not Blackmagic) |
+| 9 | Private call missing or returned an error (`hdmi`: also when the state file could not be saved) |
+| 12 | `hdmi on`/`ensure`: the Mac does not offer that format for the Blackmagic input |
+| 13 | `hdmi on`/`ensure`: kept failing (a 4th apply within 60 s); replug the HDMI cable |
+| 14 | `hdmi strip`: nothing to change (Max_FRL_Rate already 0, or no HDMI Forum block) |
+| 15 | `hdmi strip`: malformed EDID, or the edited copy failed its own check; nothing written |
+| 10 | Call accepted but the state was not reached in time (`hdmi`: the input did not come back, or the mode did not change) |
 | 11 | Another display change is in progress |
 
-`Tests/test_display_policy.py` runs the helper on JSON display snapshots in `Tests/fixtures/` (`--snapshot FILE --state-dir DIR`, test only, never calls the private API). Never run a real `disconnect` or `reconnect` in tests or CI.
+`Tests/test_display_policy.py` runs the helper on JSON display snapshots in `Tests/fixtures/` (`--snapshot FILE --state-dir DIR`, test only, never calls the private API). `Tests/test_hdmi_policy.py` does the same for the `hdmi` verbs; its snapshots add `avServices` (location and live EDID hex), per-display `modes`, `currentMode`, `modesAfterApply` and a `now` clock. Never run a real `disconnect`, `reconnect` or `hdmi on|ensure|reset` in tests or CI.
 
 ## Validate and test
 

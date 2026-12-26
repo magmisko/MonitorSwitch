@@ -47,6 +47,24 @@ For monitors whose profile allows it (PG42UQ), **Disconnect Display** makes macO
 
 **If the screen stays dark, in this order:** 1. run `ddc-bridge reconnect-all` in Terminal (or choose **Reconnect Displays** in the menu); 2. replug the display cable once; 3. log out or restart.
 
+## Blackmagic HDMI input
+
+A MacBook that feeds a Blackmagic DeckLink 8K Pro G2 over HDMI may agree on an HDMI 2.1 link that the card cannot capture: the Mac shows the display, the card gets no picture. **Blackmagic HDMI ▸ Send HDMI 2.0 to Blackmagic** hides HDMI 2.1 from the Mac for that one input and sets 1080p50 or 1080p60. The submenu appears only when a Blackmagic input is connected, the switch is on, or HDMI 2.0 was turned on since the Mac started. One Blackmagic input at a time is supported.
+
+- **While the switch is on**, MonitorSwitch checks the input after a display change, after a wake, when the app starts and when you open the menu, and turns HDMI 2.0 on again if it was lost. It does nothing while HDMI 2.0 works, so a recording is not interrupted. The app must be running; **Start at Login** is in the menu.
+- **The state line shows what the Mac reports.** When the switch is on but HDMI 2.0 is not, the menu bar icon gets a warning mark and **Try Again** appears. MonitorSwitch cannot see whether the card receives a picture.
+- **A change interrupts a recording** from that input for about 3 seconds. Under **Wait While These Apps Run**, add the apps you present or record with (choose an app in the list to remove it). While one of them runs, the automatic check waits and MonitorSwitch asks before a change you make. The list is empty at first and stays on your Mac.
+- **Turning it off** changes nothing on the link: HDMI 2.0 stays on for now. Replugging the cable or restarting the Mac should end it.
+- It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error. Only the display whose own EDID says Blackmagic is touched, never the built-in display or a monitor.
+- **If the input stays dark, in this order:** 1. **Try Again** in the submenu; 2. replug the HDMI cable once; 3. restart the Mac.
+
+For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+```sh
+"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" hdmi status
+"/Applications/MonitorSwitch.app/Contents/Resources/ddc-bridge" hdmi on 1080p60
+```
+
 ## Small by design
 
 - Native Swift/AppKit controls; no web runtime or extra runtime dependencies.
@@ -54,7 +72,7 @@ For monitors whose profile allows it (PG42UQ), **Disconnect Display** makes macO
 - Reads the input and connection state at launch, when opening the main menu and after switching or reconnecting.
 - Reads brightness and volume only when opening Controls or verifying a requested change.
 - No Accessibility or Screen Recording permission needed for the global shortcuts.
-- Does not start automatically at login.
+- Starts at login only if you turn on **Start at Login**.
 
 The app uses Apple's private IOAVService transport, which may change in future macOS releases. Connections, adapters and inactive-input DDC availability affect compatibility.
 

@@ -17,12 +17,12 @@ mkdir -p build/ModuleCache "$APP/Contents/MacOS" "$APP/Contents/Resources"
 LINK_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_VERSION" -Xlinker "$SDK_VERSION")
 xcrun clang -Os -fmodules -fmodules-cache-path="$PWD/build/ModuleCache" \
   -isysroot "$SDK_PATH" -mmacosx-version-min="$MIN_VERSION" \
-  -I Vendor/m1ddc DDCBridge.m DisplayConnection.m Vendor/m1ddc/ioregistry.m \
+  -I Vendor/m1ddc DDCBridge.m DisplayConnection.m HDMILink.m Vendor/m1ddc/ioregistry.m \
   -framework Foundation -framework IOKit -framework CoreGraphics -framework CoreDisplay \
   "${LINK_FLAGS[@]}" -o "$APP/Contents/Resources/ddc-bridge"
 xcrun swiftc -O -sdk "$SDK_PATH" -target "arm64-apple-macos$MIN_VERSION" \
   -module-cache-path "$PWD/build/ModuleCache" -framework AppKit -framework Carbon \
-  "${LINK_FLAGS[@]}" main.swift -o "$APP/Contents/MacOS/InputSwitch"
+  "${LINK_FLAGS[@]}" main.swift HDMIControl.swift -o "$APP/Contents/MacOS/InputSwitch"
 cp Vendor/m1ddc/LICENSE "$APP/Contents/Resources/m1ddc-LICENSE.txt"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp monitors.json "$APP/Contents/Resources/monitors.json"
@@ -37,8 +37,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
-<key>CFBundleShortVersionString</key><string>1.5.1</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>1.6</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

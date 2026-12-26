@@ -14,3 +14,8 @@ jobs:
           python-version: '3.x'
       - run: python3 scripts/validate_profiles.py
       - run: python3 -m unittest discover -s Tests
+  helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: python3 -m unittest discover -s Tests

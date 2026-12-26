@@ -3,6 +3,7 @@
 #import <mach-o/dyld.h>
 #include "ioregistry.h"
 #include "DisplayConnection.h"
+#include "HDMILink.h"
 
 extern IOReturn IOAVServiceReadI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
 extern IOReturn IOAVServiceWriteI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
@@ -135,6 +136,7 @@ int main(int rawCount, const char *rawArguments[]) {
         if (rawCount > 60) return 2;
         int argc = stripOptions(rawCount, rawArguments, stripped);
         const char **argv = stripped;
+        if (argc >= 2 && isHDMIVerb(argv[1])) return runHDMIVerb(argc - 2, argv + 2);
         if (argc >= 2 && isDisplayVerb(argv[1])) {
             NSArray *catalog = loadProfiles();
             if (!catalog.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }
@@ -145,7 +147,7 @@ int main(int rawCount, const char *rawArguments[]) {
         BOOL controls = argc == 3 && strcmp(argv[1], "controls") == 0;
         BOOL setting = argc == 5 && strcmp(argv[1], "set") == 0;
         if (!info && !controls && !setting) {
-            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all\n"); return 2;
+            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|on FORMAT|ensure FORMAT|reset|strip IN OUT\n"); return 2;
         }
         NSArray *profiles = loadProfiles();
         if (!profiles.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }

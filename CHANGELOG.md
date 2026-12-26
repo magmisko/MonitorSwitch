@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased / 1.6
+
+- Add **Blackmagic HDMI ▸ Send HDMI 2.0 to Blackmagic**: a MacBook connected straight to a DeckLink 8K Pro G2 sends HDMI 2.0 at 1080p50 or 1080p60 instead of an HDMI 2.1 link that the card cannot capture. It is turned on again after a display change, a wake and at app start, only when it was lost. The menu bar icon shows when it is not active.
+- Add **Wait While These Apps Run**: choose the apps that must not be interrupted by an HDMI change.
+- Add **Start at Login**.
+- Add the helper verbs `hdmi status`, `hdmi on`, `hdmi ensure`, `hdmi reset` and the file-only `hdmi strip`. `ensure` does nothing while HDMI 2.0 works; a fourth apply within 60 s is refused (exit 13).
+- Fix: Disconnect Display no longer counts a Blackmagic capture input as a screen that stays lit (it was possible to leave only the capture card).
+
 ## 1.5.1
 
 - Fix: after Disconnect Display, a different supported monitor connected later was reported as "No supported monitor available" until a restart. The monitor that is online is now used; the disconnected one can still be reconnected later.

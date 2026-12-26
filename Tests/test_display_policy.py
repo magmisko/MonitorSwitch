@@ -21,13 +21,15 @@ SYNTHETIC_BUILTIN = {
 }
 
 
-def build_helper(folder):
+def build_helper(folder, extra=()):
     out = Path(folder) / 'ddc-bridge'
     sources = ['DDCBridge.m', 'Vendor/m1ddc/ioregistry.m']
     if (ROOT / 'DisplayConnection.m').exists():
         sources.append('DisplayConnection.m')
+    if (ROOT / 'HDMILink.m').exists():
+        sources.append('HDMILink.m')
     subprocess.run(['xcrun', 'clang', '-Os', '-fmodules', '-I', 'Vendor/m1ddc', *sources, '-framework', 'Foundation',
-                    '-framework', 'IOKit', '-framework', 'CoreGraphics', '-framework', 'CoreDisplay', '-o', str(out)],
+                    '-framework', 'IOKit', '-framework', 'CoreGraphics', '-framework', 'CoreDisplay', *extra, '-o', str(out)],
                    cwd=ROOT, check=True, capture_output=True)
     return out
 
@@ -150,6 +152,12 @@ class DisplayPolicyTests(unittest.TestCase):
 
     def test_f11_virtual_display_does_not_count(self):
         self.assertEqual(self.run_verb('f11_only_virtual_remains', 'disconnect', PG)[0], 8)
+
+    def test_f14_blackmagic_display_is_not_a_lit_screen(self):
+        # A Blackmagic capture input is not a screen: PG42UQ plus BMD only means the Mac would go dark.
+        code, _, err = self.run_verb('f14_pg_and_bmd_only', 'disconnect', PG)
+        self.assertEqual(code, 8)
+        self.assertIn('Refused', err)
 
     def test_f12_builtin_target_refused(self):
         code, _, err = self.run_verb('f12_builtin_target', 'disconnect', 'test-builtin', helper=self.work / 'builtin' / 'ddc-bridge')

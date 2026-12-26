@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import ServiceManagement
+import UniformTypeIdentifiers
 
 struct Port: Decodable { let name: String; let code: Int }
 struct MonitorProfile: Decodable {
@@ -19,7 +21,10 @@ struct ControlValue: Decodable {
 
 struct Bridge {
     static let displayTimeout = 25.0
-    static func run(_ arguments: [String], timeout: Double = 5) -> (Int32, Data) {
+    static let displayTimeoutHelp = "The display change is taking too long. Try Reconnect Displays, then replug the cable once."
+    static let hdmiStatusTimeoutHelp = "The HDMI state could not be read in time."
+    static let hdmiTimeoutHelp = "The HDMI change is taking too long. Replug the HDMI cable once."
+    static func run(_ arguments: [String], timeout: Double = 5, timeoutHelp: String = "The monitor is not responding. Try its physical input button.") -> (Int32, Data) {
         let task = Process()
         task.executableURL = Bundle.main.url(forResource: "ddc-bridge", withExtension: nil)
         task.arguments = arguments
@@ -30,7 +35,7 @@ struct Bridge {
         do { try task.run() } catch { return (-1, Data(error.localizedDescription.utf8)) }
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             task.terminate()
-            return (-1, Data((timeout > 5 ? "The display change is taking too long. Try Reconnect Displays, then replug the cable once." : "The monitor is not responding. Try its physical input button.").utf8))
+            return (-1, Data(timeoutHelp.utf8))
         }
         return (task.terminationStatus, pipe.fileHandleForReading.readDataToEndOfFile())
     }
@@ -102,10 +107,37 @@ final class ControlRow: NSView {
     }
 }
 
+final class HDMIDefaults: HDMIStore {
+    private let defaults = UserDefaults.standard
+    var wish: Bool { get { defaults.bool(forKey: "bmdHDMI20") } set { defaults.set(newValue, forKey: "bmdHDMI20") } }
+    var format: HDMIFormat {
+        get { defaults.string(forKey: "bmdHDMIFormat").flatMap(HDMIFormat.init) ?? .p60 }
+        set { defaults.set(newValue.rawValue, forKey: "bmdHDMIFormat") }
+    }
+    var waitApps: [HDMIWaitApp] {
+        get { defaults.data(forKey: "bmdHDMIWaitApps").flatMap { try? JSONDecoder().decode([HDMIWaitApp].self, from: $0) } ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "bmdHDMIWaitApps") }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     private let controlsMenu = NSMenu(title: "Controls")
+    private let hdmiMenu = NSMenu(title: "Blackmagic HDMI")
+    private let hdmi = HDMIControl(store: HDMIDefaults())
+    private var shownHDMI = HDMIView()
+    private let hdmiLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private lazy var hdmiToggle = item("Send HDMI 2.0 to Blackmagic", #selector(toggleHDMI))
+    private lazy var hdmiRetry = item("Try Again", #selector(retryHDMI))
+    private lazy var hdmiFormats = HDMIFormat.allCases.map { format in
+        let entry = item(format.rawValue, #selector(chooseHDMIFormat)); entry.representedObject = format.rawValue; return entry
+    }
+    private let waitMenu = NSMenu(title: "Wait While These Apps Run")
+    private let waitReminder = NSMenuItem(title: "No apps chosen, so a change will not wait or ask.", action: nil, keyEquivalent: "")
+    private var hdmiObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
+    private let printsMenu = CommandLine.arguments.contains("--print-menu")
     private let currentItem = NSMenuItem(title: "Detecting monitor…", action: nil, keyEquivalent: "")
     private var profiles: [MonitorProfile] = []
     private var profile: MonitorProfile?
@@ -156,13 +188,154 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             profiles = catalog.monitors
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "MonitorSwitch")
-        statusItem.button?.toolTip = "MonitorSwitch"
+        showIcon(badge: false)
         menu.delegate = self; controlsMenu.delegate = self
         menu.autoenablesItems = false; controlsMenu.autoenablesItems = false
+        loginItem.target = self; loginItem.action = #selector(toggleLogin)
+        buildHDMIMenu(); connectHDMI()
+        shownHDMI = hdmi.view
         rebuildMenu()
         statusItem.menu = menu
         refreshMonitor()
+        if printsMenu { hdmi.refresh(); printMenuAndExit() } else { hdmi.start() }
+    }
+    private func showIcon(badge: Bool) {
+        let label = badge ? "MonitorSwitch, HDMI 2.0 is not active" : "MonitorSwitch"
+        statusItem.button?.image = NSImage(systemSymbolName: badge ? "display.trianglebadge.exclamationmark" : "display", accessibilityDescription: label)
+        statusItem.button?.toolTip = label
+    }
+
+    // MARK: Blackmagic HDMI (logic in HDMIControl.swift)
+
+    private func connectHDMI() {
+        hdmi.run = { [weak self] arguments, done in
+            self?.worker.async {
+                let reads = arguments.last == "status"
+                let result = Bridge.run(arguments, timeout: reads ? 5 : Bridge.displayTimeout, timeoutHelp: reads ? Bridge.hdmiStatusTimeoutHelp : Bridge.hdmiTimeoutHelp)
+                DispatchQueue.main.async { done(result.0, Bridge.message(result.1)) }
+            }
+        }
+        hdmi.displayOnline = {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
+            guard CGGetOnlineDisplayList(32, &ids, &count) == .success else { return false }
+            return ids.prefix(Int(count)).contains { CGDisplayVendorNumber($0) == 2468 && CGDisplayIsBuiltin($0) == 0 }
+        }
+        hdmi.hintExists = {
+            let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MonitorSwitch/hdmi.json")
+            guard let data = try? Data(contentsOf: file), let hint = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            var boot = [CChar](repeating: 0, count: 64), size = 64
+            guard sysctlbyname("kern.bootsessionuuid", &boot, &size, nil, 0) == 0 else { return true }
+            return hint["bootId"] as? String == String(cString: boot)
+        }
+        hdmi.isRunning = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+        hdmi.confirm = { apps in
+            let alert = NSAlert(); alert.alertStyle = .warning
+            alert.messageText = "\(ListFormatter.localizedString(byJoining: apps)) \(apps.count == 1 ? "is" : "are") running"
+            alert.informativeText = "This change reconfigures the Mac’s displays and interrupts a recording from this input for about 3 seconds."
+            alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Change Anyway")
+            NSApp.activate(ignoringOtherApps: true)
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        hdmi.showError = { [weak self] title, text in self?.showError(title, data: Data(text.utf8)) }
+        hdmi.tellOff = {
+            let alert = NSAlert(); alert.messageText = "HDMI 2.0 stays on for now"
+            alert.informativeText = "This input still uses HDMI 2.0. Replugging the HDMI cable or restarting the Mac should end it. MonitorSwitch will not turn it on again."
+            NSApp.activate(ignoringOtherApps: true); alert.runModal()
+        }
+        hdmi.observe = { [weak self] on in self?.observeDisplays(on) }
+        hdmi.changed = { [weak self] in self?.showHDMI() }
+    }
+    // Only while the switch is on: a display change or a wake may have ended HDMI 2.0. No timer, no polling.
+    private func observeDisplays(_ on: Bool) {
+        guard on == hdmiObservers.isEmpty else { return }
+        for (center, token) in hdmiObservers { center.removeObserver(token) }
+        hdmiObservers = []
+        guard on else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for (center, name) in [(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
+                               (workspace, NSWorkspace.didWakeNotification), (workspace, NSWorkspace.screensDidWakeNotification)] {
+            hdmiObservers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.hdmi.displaysChanged() }))
+        }
+        hdmiObservers.append((workspace, workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.hdmi.appQuit(app?.bundleIdentifier)
+        }))
+    }
+    private func showHDMI() {
+        let view = hdmi.view, old = shownHDMI
+        guard view != old else { return }
+        shownHDMI = view
+        if view.badge != old.badge { showIcon(badge: view.badge) }
+        if view.visible != old.visible { rebuildMenu() } else { fillHDMIMenu() }
+    }
+    // The rows stay the same and are updated in place, so nothing moves under the pointer while the menu is open.
+    private func buildHDMIMenu() {
+        hdmiMenu.autoenablesItems = false
+        let footer = NSMenuItem(title: "MonitorSwitch cannot see whether the card receives a picture.", action: nil, keyEquivalent: "")
+        hdmiLine.isEnabled = false; footer.isEnabled = false; waitReminder.isEnabled = false; waitMenu.autoenablesItems = false
+        let wait = NSMenuItem(title: waitMenu.title, action: nil, keyEquivalent: ""); wait.submenu = waitMenu
+        for entry in [hdmiLine, hdmiToggle, hdmiRetry, .separator()] + hdmiFormats + [.separator(), wait, waitReminder, .separator(), footer] { hdmiMenu.addItem(entry) }
+    }
+    private func fillHDMIMenu() {
+        let view = shownHDMI
+        hdmiLine.title = view.line
+        hdmiToggle.state = view.wish ? .on : .off
+        hdmiRetry.isEnabled = view.canRetry
+        for (format, entry) in zip(HDMIFormat.allCases, hdmiFormats) {
+            entry.state = view.format == format ? .on : .off; entry.isHidden = !view.formats.contains(format)
+        }
+        waitReminder.isHidden = !view.waitApps.isEmpty
+        let listed = waitMenu.items.compactMap { $0.representedObject as? String }
+        guard waitMenu.items.isEmpty || listed != view.waitApps.map(\.bundleID) else { return }
+        waitMenu.removeAllItems()
+        for app in view.waitApps {
+            let entry = item(app.name, #selector(removeWaitApp)); entry.state = .on
+            entry.representedObject = app.bundleID; entry.toolTip = "Choose to remove \(app.name) from the list"; waitMenu.addItem(entry)
+        }
+        if !view.waitApps.isEmpty { waitMenu.addItem(.separator()) }
+        waitMenu.addItem(item("Add Apps…", #selector(addWaitApps)))
+    }
+    @objc private func removeWaitApp(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { hdmi.removeWaitApp(id) } }
+    @objc private func addWaitApps() {
+        let panel = NSOpenPanel()
+        panel.message = "MonitorSwitch does not change the Blackmagic HDMI input on its own while these apps run, and asks before a change you make."
+        panel.prompt = "Add"; panel.allowedContentTypes = [.application]; panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return }
+        var apps: [HDMIWaitApp] = [], refused: [String] = []
+        for url in panel.urls {
+            let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+            if let id = Bundle(url: url)?.bundleIdentifier, id != Bundle.main.bundleIdentifier { apps.append(HDMIWaitApp(bundleID: id, name: name)) } else { refused.append(name) }
+        }
+        hdmi.addWaitApps(apps)
+        if !refused.isEmpty { showError("Could not add \(ListFormatter.localizedString(byJoining: refused))", data: Data("MonitorSwitch cannot recognise when it is running.".utf8)) }
+    }
+    @objc private func toggleHDMI() { shownHDMI.wish ? hdmi.turnOff() : hdmi.turnOn() }
+    @objc private func retryHDMI() { hdmi.turnOn() }
+    @objc private func chooseHDMIFormat(_ sender: NSMenuItem) {
+        if let format = (sender.representedObject as? String).flatMap(HDMIFormat.init) { hdmi.choose(format) }
+    }
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch { if service.status != .requiresApproval { showError("Could not change Start at Login", data: Data(error.localizedDescription.utf8)) } }
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    // `--print-menu`: the real menu as text, for checks without the screen. Reads state only.
+    private func printMenuAndExit() {
+        worker.async { DispatchQueue.main.async {
+            func dump(_ menu: NSMenu, _ indent: String) {
+                for entry in menu.items where !entry.isHidden {
+                    if entry.isSeparatorItem { print("\(indent)-----"); continue }
+                    print("\(indent)\(entry.state == .on ? "✓ " : "")\(entry.view != nil ? "(control)" : entry.title)\(entry.isEnabled ? "" : "  [disabled]")")
+                    if let submenu = entry.submenu { dump(submenu, indent + "    ") }
+                }
+            }
+            print("icon: \(self.statusItem.button?.toolTip ?? "")"); dump(self.menu, ""); exit(0)
+        } }
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -201,16 +374,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(.separator())
             }
         }
+        if shownHDMI.visible {
+            fillHDMIMenu()
+            let entry = NSMenuItem(title: "Blackmagic HDMI", action: nil, keyEquivalent: "")
+            hdmiMenu.supermenu?.items.first { $0.submenu === hdmiMenu }?.submenu = nil
+            entry.submenu = hdmiMenu; menu.addItem(entry); menu.addItem(.separator())
+        }
         let names = item("Port Names…", #selector(editNames))
         names.keyEquivalent = ","; names.keyEquivalentModifierMask = [.command]; names.isEnabled = profile != nil && !isDisconnected
         menu.addItem(names)
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(loginItem)
         menu.addItem(item("About MonitorSwitch…", #selector(about)))
         menu.addItem(item("Quit MonitorSwitch", #selector(quit)))
         updateLabels(); registerShortcuts()
     }
 
     func menuWillOpen(_ opening: NSMenu) {
-        if opening === controlsMenu { refreshControls() } else if opening === menu { refreshMonitor() }
+        if opening === controlsMenu { refreshControls() } else if opening === menu {
+            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+            refreshMonitor(); hdmi.refresh()
+        }
     }
     private func refreshMonitor() {
         guard !readingMonitor else { return }
@@ -263,7 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connectionBusy = true
         currentItem.title = "Working…"
         worker.async {
-            let result = Bridge.run(arguments, timeout: Bridge.displayTimeout)
+            let result = Bridge.run(arguments, timeout: Bridge.displayTimeout, timeoutHelp: Bridge.displayTimeoutHelp)
             DispatchQueue.main.async {
                 self.connectionBusy = false
                 if result.0 != 0 { self.showError(failure, data: result.1) }
@@ -366,6 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func registerShortcuts() {
         for key in hotkeys { UnregisterEventHotKey(key) }; hotkeys.removeAll(); shortcutsRegistered = true
+        if printsMenu { return }
         if eventHandler == nil {
             var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
@@ -385,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        observeDisplays(false)
         for key in hotkeys { UnregisterEventHotKey(key) }
         if let eventHandler { RemoveEventHandler(eventHandler) }
     }

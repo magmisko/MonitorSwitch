@@ -1,0 +1,4 @@
+bmd-hdmi-edid.hex is the physical 256-byte EDID of a Blackmagic DeckLink 8K Pro G2 HDMI input (manufacturer BMD),
+dumped on 2026-12-20. The serial field is the generic value 1 and the EDID has no serial descriptor, so nothing
+needed to be sanitised. Expected parse: EDID 1.4, one CTA-861 revision 3 extension, HF-VSDB (OUI C4-5D-D8)
+version 1, max TMDS 600 MHz, Max_FRL_Rate 5 (byte 7 = 0x57).

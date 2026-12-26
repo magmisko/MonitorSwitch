@@ -11,6 +11,7 @@ DisplayOptions gDisplayOptions;
 
 enum { ExitUsage = 2, ExitNone = 3, ExitAmbiguous = 6, ExitRefused = 8, ExitNoCall = 9, ExitTimeout = 10, ExitBusy = 11 };
 #define kMaxDisplayID 32
+static const unsigned kBlackmagicVendor = 2468; // EDID manufacturer BMD
 static const int kDisconnectDeadline = 10, kReconnectDeadline = 20;
 
 BOOL isDisplayVerb(const char *verb) {
@@ -196,6 +197,7 @@ static NSArray *remainingDisplays(NSArray *displays, NSDictionary *target) {
         if ([d[@"id"] isEqual:target[@"id"]]) continue;
         if (!flag(d, @"active", YES) || flag(d, @"virtual", NO)) continue;
         if (number(d, @"mirrorOf") == number(target, @"id")) continue;
+        if (number(d, @"vendor") == kBlackmagicVendor && !flag(d, @"builtin", NO)) continue; // a capture input is not a screen left lit
         [remaining addObject:d[@"id"]];
     }
     return remaining;
@@ -210,6 +212,16 @@ static NSArray *candidates(NSArray *displays, NSDictionary *hint) {
     for (int i = 1; i <= kMaxDisplayID; i++) if (![online containsObject:@(i)] && ![first isEqual:@(i)]) [list addObject:@(i)];
     return list;
 }
+
+#pragma mark - Shared with HDMILink.m
+
+NSArray *displaysLive(void) { return liveDisplays(); }
+NSArray *displaysSnapshot(NSString **bootID) { return snapshotDisplays(bootID); }
+NSArray *displaysRemaining(NSArray *displays, NSDictionary *target) { return remainingDisplays(displays, target); }
+NSString *displayStateDirectory(void) { return stateDirectory(); }
+BOOL displayAcquireLock(void) { return acquireLock(); }
+void displayStartWatchdog(int deadline) { startWatchdog(deadline); }
+BOOL displayWaitUntil(BOOL (^done)(NSArray *), double seconds) { return waitUntil(done, seconds); }
 
 #pragma mark - Verbs
 
