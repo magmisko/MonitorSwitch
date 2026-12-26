@@ -366,22 +366,17 @@ int runDisplayVerb(const char *verb, int count, const char **args, NSArray *prof
     return reconnectVerb(profile, displays, bootID);
 }
 
-BOOL disconnectedInfo(NSArray *profiles, NSDictionary **output, int *exitCode) {
-    *exitCode = 0;
+NSArray *infoWithoutDDC(NSArray *profiles) {
     NSString *bootID = nil;
     NSArray *displays = snapshotDisplays(&bootID);
-    NSDictionary *hint = loadHint(bootID, NO);
-    // The hint can name a monitor that is no longer connected. A supported monitor that is online now is the one to control; the hint
-    // stays on disk so the disconnected one can still be reconnected when it is the only one again.
-    NSUInteger online = displays ? supportedCount(profiles, displays, nil) : 0;
-    if (online && gDisplayOptions.snapshotPath) { // tests: answer from the snapshot, never from the real monitor
-        if (online > 1) { *exitCode = fail(ExitAmbiguous, @"Multiple supported monitors are connected. This version supports one at a time."); return NO; }
-        for (NSDictionary *p in profiles) if (onlineDisplay(displays, p))
-            *output = @{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"connected"};
-        return YES;
-    }
-    NSDictionary *profile = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
-    if (!profile || !displays || online) return NO; // several online monitors: the DDC lookup refuses them (exit 6)
-    *output = @{@"profile": profile[@"id"], @"model": profile[@"name"], @"input": [NSNull null], @"connection": @"disconnected"};
-    return YES;
+    if (!displays) return nil;
+    NSMutableArray *online = [NSMutableArray array];
+    for (NSDictionary *p in profiles) if (onlineDisplay(displays, p))
+        [online addObject:@{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"connected", @"ambiguous": @NO}];
+    if (online.count) return gDisplayOptions.snapshotPath ? online : nil; // tests answer from the snapshot, never from the real monitor
+    // The hint can name a monitor that is no longer connected, so it counts only while no supported monitor is online. It stays on
+    // disk: the disconnected one can still be reconnected when it is the only one again.
+    NSDictionary *hint = loadHint(bootID, NO), *p = hint ? profileNamed(profiles, [hint[@"profile"] UTF8String]) : nil;
+    if (!p) return nil;
+    return @[@{@"profile": p[@"id"], @"model": p[@"name"], @"input": [NSNull null], @"connection": @"disconnected", @"ambiguous": @NO}];
 }

@@ -1,5 +1,5 @@
 """Policy of the HDMI mode verbs (docs/hdmi-mode.md).
-Runs `ddc-bridge hdmi status|limit|ensure|reset ... --snapshot FILE --state-dir DIR`. A snapshot implies a dry run:
+Runs `ddc-bridge hdmi status|limit|ensure ... --snapshot FILE --state-dir DIR`. A snapshot implies a dry run:
 the private IOAVService call, the display configuration and the hint file are never touched.
 
 Snapshot JSON (test only): the display snapshot of the disconnect tests plus
@@ -101,10 +101,12 @@ class HdmiPolicyTests(unittest.TestCase):
         self.state = Path(tempfile.mkdtemp(prefix='ms-state-', dir=self.work))
         self.counter = 0
 
-    def hint(self, applies=(NOW - 300,), boot=BOOT, device=CARD, edid=None, limit='2.0', native='2.1', **extra):
+    def hint(self, applies=(NOW - 300,), boot=BOOT, device=CARD, edid=None, limit='2.0', own=None, **extra):
         edid = limited(load_fixture(), limit) if edid is None else edid
+        own = own if own is not None else load_fixture()
+        undo = {str(i): own[i] for i in range(len(edid)) if own[i] != edid[i]}
         (self.state / 'hdmi.json').write_text(json.dumps({'bootId': boot, 'devices': {device: {
-            'limit': limit, 'native': native, 'applies': list(applies), 'edidSHA256': hashlib.sha256(bytes(edid)).hexdigest(), **extra}}}))
+            'limit': limit, 'undo': undo, 'applies': list(applies), 'edidSHA256': hashlib.sha256(bytes(edid)).hexdigest(), **extra}}}))
 
     def run_hdmi(self, displays=None, services=None, *args, helper=None):
         self.counter += 1
@@ -168,7 +170,6 @@ class HdmiPolicyTests(unittest.TestCase):
             found = self.status(displays, services)
             self.assertEqual([(d['id'], d['ambiguous']) for d in found], [(CARD, True)])
             self.refused(6, displays, services, 'limit', CARD, '2.0')
-            self.refused(6, displays, services, 'reset', CARD)
 
     def test_one_unreadable_device_does_not_hide_the_others(self):
         broken = load_fixture()
@@ -199,7 +200,7 @@ class HdmiPolicyTests(unittest.TestCase):
         for device, i in ((CARD, 7), (MONITOR, 8)):
             for level in ('2.0', '1.4'):
                 out = self.ok(*both, 'limit', device, level, '--dry-run')
-                self.assertEqual((out['state'], out['limit'], out['willApply'], out['changed'], out['displayID'], out['dryRun']), ('needs-limit', level, True, False, i, True))
+                self.assertEqual((out['state'], out['limit'], out['willApply'], out['changed'], out['displayID'], out['dryRun']), ('needs-change', level, True, False, i, True))
         self.assertFalse((self.state / 'hdmi.json').exists(), 'a dry run never writes the hint')
 
     def test_the_device_must_be_connected(self):
@@ -224,17 +225,39 @@ class HdmiPolicyTests(unittest.TestCase):
         d = self.status(None, [service(limited(load_fixture()))])[0]
         self.assertEqual((d['level'], d['native'], d['limit']), ('2.0', '2.1', '2.0'))
 
-    def test_a_lower_limit_applies_over_a_higher_one_and_not_the_other_way(self):
-        self.hint()
-        self.assertTrue(self.ok(None, [service(limited(load_fixture()))], 'limit', CARD, '1.4')['willApply'])
-        self.hint(limit='1.4')
-        out = self.ok(None, [service(limited(load_fixture(), '1.4'))], 'limit', CARD, '2.0')
-        self.assertEqual((out['state'], out['willApply']), ('in-force', False))
+    def test_every_version_is_reached_from_every_other(self):
+        own = load_fixture()
+        edids = {'2.1': own, '2.0': limited(own), '1.4': limited(own, '1.4')}
+        for now, live in edids.items():
+            self.hint(edid=live, limit=None if now == '2.1' else now)
+            for verb in ('limit', 'ensure'):
+                for wanted, target in edids.items():
+                    out = self.ok(None, [service(live)], verb, CARD, wanted)
+                    self.assertEqual((out['willApply'], out['edidSHA256']), (now != wanted, hashlib.sha256(bytes(target)).hexdigest()), (now, wanted))
+
+    def test_the_way_up_gives_back_the_devices_own_data_byte_for_byte(self):
+        own = monitor_edid()
+        own[12:16] = bytes([1, 2, 3, 4])
+        fix(own, 0)
+        self.hint(device=MONITOR, edid=limited(own, '1.4'), limit='1.4', own=own)
+        self.assertNotIn('01020304', (self.state / 'hdmi.json').read_text())
+        out = self.ok([BUILTIN, monitor()], [service(limited(own, '1.4'))], 'limit', MONITOR, '2.1')
+        self.assertEqual((out['state'], out['edidSHA256']), ('needs-change', hashlib.sha256(bytes(own)).hexdigest()))
+
+    def test_a_damaged_record_is_not_used(self):
+        live = [service(limited(load_fixture()))]
+        for undo in ({'9': 1}, {'300': 1}, {str(BYTE7): 256}, {str(BYTE7): 'x'}, {str(BYTE7): 0x50}, [], None):  # the last byte change breaks the checksum
+            self.hint()
+            record = json.loads((self.state / 'hdmi.json').read_text())
+            record['devices'][CARD]['undo'] = undo
+            (self.state / 'hdmi.json').write_text(json.dumps(record))
+            self.assertEqual(self.status(None, live)[0]['native'], '2.0', undo)
+            self.assertFalse(self.ok(None, live, 'limit', CARD, '2.1')['willApply'], undo)
 
     def test_a_lost_limit_is_applied_again(self):
         self.hint()
         out = self.ok(None, None, 'ensure', CARD, '2.0')
-        self.assertEqual((out['state'], out['willApply']), ('needs-limit', True))
+        self.assertEqual((out['state'], out['willApply']), ('needs-change', True))
 
     def test_a_hint_of_another_boot_or_another_device_is_not_ours(self):
         self.hint(boot='BOOT-OLD')
@@ -251,9 +274,9 @@ class HdmiPolicyTests(unittest.TestCase):
     def test_the_only_lit_display_is_never_limited(self):
         for displays in ([monitor()], [monitor(), display(2, 1552, builtin=True, active=False)], [monitor(), display(2, 0xFFFFFFFF, virtual=True)], [monitor(), card()]):
             self.refused(8, displays, [service(monitor_edid())], 'limit', MONITOR, '2.0')
-        self.hint(device=MONITOR, edid=limited(monitor_edid()))
+        self.hint(device=MONITOR, edid=limited(monitor_edid()), own=monitor_edid())
         self.ok([monitor()], [service(limited(monitor_edid()))], 'ensure', MONITOR, '2.0')  # nothing changes, so nothing to refuse
-        self.refused(8, [monitor()], [service(limited(monitor_edid()))], 'reset', MONITOR)
+        self.refused(8, [monitor()], [service(limited(monitor_edid()))], 'limit', MONITOR, '2.1')
 
     def test_fourth_apply_in_60_seconds_is_exit_13(self):
         self.hint([NOW - 5, NOW - 20, NOW - 40])
@@ -324,15 +347,9 @@ class HdmiPolicyTests(unittest.TestCase):
         self.hint([NOW - 5, NOW - 20, NOW - 40])
         self.refused(13, [BUILTIN], None, 'limit', CARD, '2.0')
 
-    # reset, usage, missing private call
-    def test_reset_only_takes_back_our_own_limit(self):
-        self.refused(14, None, None, 'reset', CARD)
-        self.hint()
-        self.assertTrue(self.ok(None, [service(limited(load_fixture()))], 'reset', CARD)['willReset'])
-        self.assertTrue((self.state / 'hdmi.json').exists())
-
+    # Usage, missing private call
     def test_usage(self):
-        for args in ((), ('limit',), ('limit', CARD), ('limit', CARD, '2.1'), ('limit', CARD, 'x'), ('ensure', CARD, '2.0', 'x'), ('reset',), ('bogus',), ('on', '1080p60'),
+        for args in ((), ('limit',), ('limit', CARD), ('limit', CARD, '2.2'), ('limit', CARD, 'x'), ('ensure', CARD, '2.0', 'x'), ('reset', CARD), ('bogus',), ('on', '1080p60'),
                      ('limit', CARD, '2.0', '--mode'), ('limit', CARD, '2.0', '--mode', '1920x1080'), ('limit', CARD, '2.0', '--mode', '1920x1080/1920x1080@60x'),
                      ('limit', CARD, '2.0', '--mode', '0x0/0x0@60')):
             self.assertIn('Usage', self.refused(2, None, None, *args), args)

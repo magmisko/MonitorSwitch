@@ -230,7 +230,7 @@ static int runStrip(const char *inPath, const char *outPath, Level limit) {
     return 0;
 }
 
-#pragma mark - Device verbs: status, limit, ensure, reset
+#pragma mark - Device verbs: status, limit, ensure
 // Every path is testable with --snapshot (no private call, no hint written).
 
 static const unsigned kBlackmagic = 2468;            // EDID manufacturer BMD: its first choice is a mode no card captures
@@ -462,12 +462,34 @@ static NSArray *recentApplies(NSDictionary *hint, time_t now) {
     return recent;
 }
 
+// The bytes a limit replaced, by offset. Only those are kept: the whole EDID could hold a serial number.
+static NSDictionary *undoFor(NSData *original, NSData *limited) {
+    NSMutableDictionary *undo = [NSMutableDictionary dictionary];
+    const uint8_t *o = original.bytes, *l = limited.bytes;
+    for (NSUInteger i = 0; i < original.length && i < limited.length; i++) if (o[i] != l[i]) undo[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = @(o[i]);
+    return undo;
+}
+// The device's own EDID, or nil when the record does not fit.
+static NSData *undoneEDID(NSData *live, NSDictionary *undo) {
+    if (!undo) return nil;
+    NSMutableData *copy = [[live mutableCopy] autorelease];
+    uint8_t *c = copy.mutableBytes;
+    for (id key in undo) {
+        if (![key isKindOfClass:[NSString class]] || ![undo[key] isKindOfClass:[NSNumber class]]) return nil;
+        NSInteger at = [key integerValue], value = [undo[key] integerValue];
+        if (at < 128 || (NSUInteger)at >= copy.length || value < 0 || value > 255) return nil;
+        c[at] = (uint8_t)value;
+    }
+    ParsedEDID parsed; NSString *why = nil;
+    return parseEDID(c, copy.length, &parsed, &why) ? nil : copy;
+}
+
 #pragma mark Devices
 
 // One connected HDMI device: its AV service, its display (nil while the input is dark) and what this app did to it.
 @interface HDMIDevice : NSObject
 @property (retain) NSString *identifier, *name, *problem;
-@property (retain) NSData *edid;
+@property (retain) NSData *edid, *original; // what macOS uses now, and what the device itself sent
 @property unsigned vendor, product;
 @property Level level, native;   // what the live EDID offers, and what the device offers without our limit
 @property Level limit;           // the limit in force, or none
@@ -494,7 +516,7 @@ static NSArray<HDMIDevice *> *findDevices(NSArray *services, NSArray *displays, 
         if (!parsed.vendor) continue; // not even a base block
         HDMIDevice *device = [HDMIDevice new];
         device.identifier = [NSString stringWithFormat:@"%s-%04X", parsed.manufacturer, parsed.product];
-        device.vendor = parsed.vendor; device.product = parsed.product; device.edid = service[@"edid"]; device.service = service;
+        device.vendor = parsed.vendor; device.product = parsed.product; device.edid = device.original = service[@"edid"]; device.service = service;
         NSArray *screens = displaysOf(displays, device);
         NSDictionary *hint = dictionaryIn(hints[device.identifier]);
         NSString *transport = service[@"transport"];
@@ -506,7 +528,9 @@ static NSArray<HDMIDevice *> *findDevices(NSArray *services, NSArray *displays, 
         device.level = device.native = code ? kLevelNone : parsed.level;
         // macOS returns the injected EDID byte for byte (measured), so another device of the same model is never taken for ours.
         if (!code && [hint[@"edidSHA256"] isEqual:edidDigest(device.edid)]) {
-            device.limit = levelNamed(hint[@"limit"]); device.native = MAX(parsed.level, levelNamed(hint[@"native"])); device.pending = flagOf(hint, @"modePending");
+            device.limit = levelNamed(hint[@"limit"]); device.pending = flagOf(hint, @"modePending");
+            NSData *original = undoneEDID(device.edid, dictionaryIn(hint[@"undo"]));
+            if (original) { device.original = original; parseEDID(original.bytes, original.length, &parsed, &why); device.native = parsed.level; }
         }
         device.display = screens.firstObject; device.ambiguous = screens.count > 1;
         HDMIDevice *twin = nil;
@@ -558,7 +582,7 @@ static NSDictionary *waitForDisplayBack(HDMIDevice *device, double dropSeconds, 
 
 #pragma mark Verbs
 
-static NSString *const kDidNotComeBack = @"The display did not come back. Try again, or choose Automatic and replug the HDMI cable.";
+static NSString *const kDidNotComeBack = @"The display did not come back. Choose the HDMI version again, or replug the HDMI cable once.";
 
 static int statusVerb(void) {
     if (!gDisplayOptions.snapshotPath && !loadPrivateCalls()) return refuse(kExitNoCall, kNoCallSentence);
@@ -592,8 +616,10 @@ static BOOL setLiveMode(CGDirectDisplayID display, NSDictionary *wanted) {
     return error == kCGErrorSuccess;
 }
 
-// `limit` is the user's click and also works on a dark input; `ensure` is automatic and never touches one. Both do nothing when
-// the device offers no more than the limit: applying again cuts the picture for about 3 s.
+// `limit` is the user's click and also works on a dark input; `ensure` is automatic and never touches one. Both work in both
+// directions: the wanted EDID is always made from the device's own one, and at 2.1 it is that one, byte for byte. It is given to macOS as
+// a virtual EDID too: taking the virtual one away instead leaves the display dark until a replug (measured).
+// Both do nothing when macOS already uses the wanted EDID: applying again cuts the picture for about 3 s.
 static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, BOOL ensure) {
     BOOL snapshot = gDisplayOptions.snapshotPath != NULL, dry = isDryRun();
     loadPrivateCalls();
@@ -604,10 +630,13 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     if (code) return code;
     if (!displayAcquireLock()) return refuse(kExitBusy, @"Another display change is in progress.");
 
-    BOOL dark = device.display == nil, needsLimit = device.level > limit;
-    NSString *state = needsLimit ? @"needs-limit" : device.limit ? @"in-force" : @"not-needed";
+    NSData *target = device.original; ParsedEDID before, after; NSString *why = nil;
+    code = limitEDID(device.original, limit, &target, &before, &after, [NSMutableArray array], &why);
+    if (code && code != kExitNothing) return refuse(code, why);
+    BOOL limited = !code, dark = device.display == nil, needsChange = ![target isEqual:device.edid];
+    NSString *state = needsChange ? @"needs-change" : device.limit ? @"in-force" : @"not-needed";
     if (dark && ensure) return refuse(kExitNone, @"The HDMI device is connected but has no display.");
-    BOOL willApply = needsLimit || (dark && device.limit); // a dark input has no picture to cut, and applying again brings it back
+    BOOL willApply = needsChange || (dark && device.hint); // a dark input has no picture to cut, and applying again brings it back
     if (dark && !willApply) return refuse(kExitNone, @"The HDMI device is connected but has no display. Replug the HDMI cable.");
     BOOL modeWork = willApply || device.pending;
     NSArray *remaining = remainingWithout(&ctx, device), *recent = recentApplies(device.hint, ctx.now);
@@ -615,7 +644,7 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     if (willApply && recent.count >= kGuardLimit) return refuse(kExitLooping, @"The HDMI mode could not be kept. Replug the HDMI cable.");
 
     NSMutableDictionary *out = [@{@"state": state, @"limit": levelName(limit), @"willApply": @(willApply), @"modeToSet": [NSNull null],
-                                  @"displayID": device.display[@"id"] ?: [NSNull null], @"remaining": remaining, @"changed": @NO} mutableCopy];
+                                  @"displayID": device.display[@"id"] ?: [NSNull null], @"remaining": remaining, @"changed": @NO, @"edidSHA256": edidDigest(target)} mutableCopy];
     if (dry) {
         if (snapshot && modeWork && !dark) { // what the Mac shows after the apply, when the snapshot says so
             NSDictionary *d = device.display, *after = dictionaryIn(willApply ? d[@"modeAfterApply"] : nil) ?: dictionaryIn(d[@"currentMode"]);
@@ -633,14 +662,12 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     NSMutableDictionary *hint = [device.hint ?: @{} mutableCopy];
     NSDictionary *screen = device.display;
     if (willApply) {
-        NSData *limited = device.edid; ParsedEDID before, after; NSString *why = nil;
-        if (needsLimit && (code = limitEDID(device.edid, limit, &limited, &before, &after, [NSMutableArray array], &why))) return refuse(code, why);
         // The hint comes first: without it the limit could not be recognised later and the loop guard would have no memory.
-        hint[@"limit"] = needsLimit ? levelName(limit) : levelName(device.limit); hint[@"native"] = levelName(device.native);
-        hint[@"edidSHA256"] = edidDigest(limited); hint[@"modePending"] = @YES;
+        hint[@"limit"] = limited ? levelName(limit) : nil; hint[@"undo"] = undoFor(device.original, target);
+        hint[@"edidSHA256"] = edidDigest(target); hint[@"modePending"] = @YES;
         hint[@"applies"] = [recent arrayByAddingObject:@((long long)ctx.now)];
         if (!writeHint(ctx.bootID, identifier, hint)) return refuse(kExitNoCall, @"MonitorSwitch could not save its state, so nothing was changed. Check the free disk space.");
-        IOReturn result = avSetVirtualEDID((__bridge CFTypeRef)device.service[@"av"], 1, (__bridge CFDataRef)limited);
+        IOReturn result = avSetVirtualEDID((__bridge CFTypeRef)device.service[@"av"], 1, (__bridge CFDataRef)target);
         if (result != kIOReturnSuccess) {
             writeHint(ctx.bootID, identifier, device.hint); // an earlier limit is still in force
             return refuse(kExitNoCall, [NSString stringWithFormat:@"macOS refused the HDMI change (error 0x%x).", result]);
@@ -648,7 +675,7 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
         // The rest of the deadline belongs to the check of the limit (2 s), the last mode (4 + 2 s) and the capture mode (1 s).
         if (!(screen = waitForDisplayBack(device, 3.0, kApplyDeadline - 10))) return refuse(kExitTimeout, kDidNotComeBack);
         if (!displayWaitUntil(^BOOL(NSArray *now) {
-            for (HDMIDevice *d in findDevices(loadServices(nil), now, loadHints(ctx.bootID))) if ([d.identifier isEqual:identifier]) return d.limit != kLevelNone;
+            for (HDMIDevice *d in findDevices(loadServices(nil), now, loadHints(ctx.bootID))) if ([d.identifier isEqual:identifier]) return [d.edid isEqual:target];
             return NO;
         }, 2.0)) return refuse(kExitTimeout, @"macOS did not keep the HDMI mode. Try again, or replug the HDMI cable.");
         out[@"state"] = @"in-force"; out[@"changed"] = @YES;
@@ -673,46 +700,19 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     return 0;
 }
 
-// Command line only: hands the real EDID back. The display may then stay away until the cable is replugged.
-static int resetVerb(NSString *identifier) {
-    loadPrivateCalls();
-    if (!avCreate || !avCopyEDID || !avSetVirtualEDID) return refuse(kExitNoCall, kNoCallSentence);
-    if (!isDryRun()) displayStartWatchdog(kApplyDeadline);
-    Context ctx = {0}; HDMIDevice *device = nil;
-    int code = selectDevice(&ctx, identifier, &device);
-    if (code) return code;
-    if (!displayAcquireLock()) return refuse(kExitBusy, @"Another display change is in progress.");
-    if (!device.limit) return refuse(kExitNothing, @"MonitorSwitch does not limit this device, so there is nothing to reset.");
-    NSArray *remaining = remainingWithout(&ctx, device);
-    if (!remaining.count) return refuse(kExitRefused, kNothingRemains);
-    if (isDryRun()) {
-        printJSONLine(@{@"dryRun": @YES, @"willReset": @YES, @"changed": @NO, @"remaining": remaining});
-        return 0;
-    }
-    IOReturn result = avSetVirtualEDID((__bridge CFTypeRef)device.service[@"av"], 0, NULL);
-    if (result != kIOReturnSuccess) return refuse(kExitNoCall, [NSString stringWithFormat:@"macOS refused the HDMI change (error 0x%x).", result]);
-    writeHint(ctx.bootID, identifier, nil);
-    if (!waitForDisplayBack(device, 3.0, kApplyDeadline - 2)) return refuse(kExitTimeout, kDidNotComeBack);
-    printJSONLine(@{@"changed": @YES, @"state": @"reset"});
-    return 0;
-}
-
-static Level limitNamed(const char *text) { Level level = levelNamed(@(text)); return level == kLevel21 ? kLevelNone : level; }
-
 int runHDMIVerb(int count, const char **args) {
     const char *verb = count ? args[0] : "";
     if (count == 1 && !strcmp(verb, "status")) return statusVerb();
-    if (count == 2 && !strcmp(verb, "reset")) return resetVerb(@(args[1]));
     if ((count == 3 || count == 4) && !strcmp(verb, "strip")) {
-        Level limit = count == 4 ? limitNamed(args[3]) : kLevel20;
+        Level limit = count == 4 ? levelNamed(@(args[3])) : kLevel20;
         if (limit) return runStrip(args[1], args[2], limit);
     }
     BOOL ensure = !strcmp(verb, "ensure");
     if ((ensure || !strcmp(verb, "limit")) && (count == 3 || (count == 5 && !strcmp(args[3], "--mode")))) {
-        Level limit = limitNamed(args[2]);
+        Level limit = levelNamed(@(args[2]));
         NSDictionary *wanted = count == 5 ? parseMode(args[4]) : nil;
         if (limit && (count == 3 || wanted)) return changeVerb(@(args[1]), limit, wanted, ensure);
     }
-    fprintf(stderr, "Usage: ddc-bridge hdmi status | limit ID 2.0|1.4 [--mode WxH/PWxPH@HZ] [--dry-run] | ensure ID 2.0|1.4 [--mode ...] | reset ID | strip IN OUT [2.0|1.4]\n");
+    fprintf(stderr, "Usage: ddc-bridge hdmi status | limit ID 2.1|2.0|1.4 [--mode WxH/PWxPH@HZ] [--dry-run] | ensure ID 2.1|2.0|1.4 [--mode ...] | strip IN OUT [2.0|1.4]\n");
     return kExitUsage;
 }

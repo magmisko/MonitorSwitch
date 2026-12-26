@@ -179,15 +179,14 @@ class DisplayPolicyTests(unittest.TestCase):
     def test_info_reports_soft_disconnected(self):
         self.hint()
         code, out, _ = self.run_verb('f7_pg_absent_with_a6', 'info')
-        self.assertEqual((code, out['connection'], out['input']), (0, 'disconnected', None))
-        self.assertEqual(out['profile'], PG)
+        self.assertEqual((code, [(m['profile'], m['connection'], m['input']) for m in out['monitors']]), (0, [(PG, 'disconnected', None)]))
 
     # F15-F18: one monitor was disconnected in software, then the Mac is connected to a different supported monitor, same boot session.
     def test_f15_info_uses_the_other_monitor_when_the_hinted_one_is_away(self):
         self.hint()
         code, out, err = self.run_verb('f5b_pa_online_pg_hinted', 'info')
         self.assertEqual(code, 0, err)
-        self.assertEqual((out['profile'], out['connection']), ('asus-pa329cv', 'connected'))
+        self.assertEqual([(m['profile'], m['connection']) for m in out['monitors']], [('asus-pa329cv', 'connected')])
         self.assertTrue(self.hint_exists())  # still needed to reconnect the first monitor later
 
     def test_f16_status_of_another_monitor_keeps_the_hint(self):
@@ -202,11 +201,15 @@ class DisplayPolicyTests(unittest.TestCase):
         self.assertEqual(self.run_verb('f9_pg_online', 'status', PG)[1]['state'], 'connected')
         self.assertFalse(self.hint_exists())
 
-    def test_f18_info_with_two_online_monitors_stays_ambiguous(self):
-        self.hint()
-        self.assertEqual(self.run_verb('f5_two_supported', 'info')[0], 6)
-        (self.state / 'disconnected.json').unlink()
-        self.assertEqual(self.run_verb('f5_two_supported', 'info')[0], 6)
+    def test_f18_info_lists_every_connected_monitor(self):
+        for hinted in (True, False):
+            if hinted:
+                self.hint()
+            else:
+                (self.state / 'disconnected.json').unlink()
+            code, out, err = self.run_verb('f5_two_supported', 'info')
+            self.assertEqual(code, 0, err)
+            self.assertEqual({m['profile']: m['connection'] for m in out['monitors']}, {PG: 'connected', 'asus-pa329cv': 'connected'})
 
     def test_dry_run_leaves_no_hint(self):
         self.run_verb('f2_builtin_pg', 'disconnect', PG)

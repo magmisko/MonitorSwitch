@@ -8,7 +8,8 @@
 extern IOReturn IOAVServiceReadI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
 extern IOReturn IOAVServiceWriteI2C(IOAVServiceRef, uint32_t, uint32_t, void *, uint32_t);
 
-typedef struct { DDCTransport transport; NSDictionary *profile; BOOL ambiguous; } Monitor;
+enum { kMaxMonitors = 16 };
+typedef struct { DDCTransport transport; NSDictionary *profile; BOOL ambiguous; } Monitor; // ambiguous: two of this model
 
 static NSArray *loadProfiles(void) {
     char path[PATH_MAX]; uint32_t size = sizeof(path);
@@ -22,10 +23,11 @@ static NSArray *loadProfiles(void) {
     return [profiles isKindOfClass:[NSArray class]] ? profiles : nil;
 }
 
-static Monitor findMonitor(NSArray *profiles) {
-    Monitor result = {0};
+// Every connected monitor with a profile. The profile is the address, so two monitors of one model cannot be told apart.
+static int findMonitors(NSArray *profiles, Monitor *found) {
+    int count = 0;
     io_iterator_t iterator = 0;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"), &iterator)) return result;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"), &iterator)) return 0;
     io_service_t framebuffer;
     while ((framebuffer = IOIteratorNext(iterator))) {
         CFTypeRef attributes = IORegistryEntryCreateCFProperty(framebuffer, CFSTR("DisplayAttributes"), kCFAllocatorDefault, 0);
@@ -37,18 +39,17 @@ static Monitor findMonitor(NSArray *profiles) {
             DisplayInfos display = {0}; display.adapter = framebuffer;
             DDCTransport candidate = getDisplayDDCTransport(&display);
             if (!candidate.service) continue;
-            if (result.transport.service) {
-                CFRelease(candidate.service); CFRelease(result.transport.service);
-                result.transport.service = NULL; result.ambiguous = YES;
-            } else { result.transport = candidate; result.profile = profile; }
+            int twin = 0;
+            while (twin < count && found[twin].profile != profile) twin++;
+            if (twin < count || count == kMaxMonitors) { CFRelease(candidate.service); if (twin < count) found[twin].ambiguous = YES; }
+            else { found[count].transport = candidate; found[count].profile = profile; count++; }
             break;
         }
         if (attributes) CFRelease(attributes);
         IOObjectRelease(framebuffer);
-        if (result.ambiguous) break;
     }
     IOObjectRelease(iterator);
-    return result;
+    return count;
 }
 
 static NSArray *listDisplays(void) {
@@ -147,26 +148,33 @@ int main(int rawCount, const char *rawArguments[]) {
         BOOL controls = argc == 3 && strcmp(argv[1], "controls") == 0;
         BOOL setting = argc == 5 && strcmp(argv[1], "set") == 0;
         if (!info && !controls && !setting) {
-            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|limit ID 2.0|ensure ID 2.0|reset ID|strip IN OUT\n"); return 2;
+            fprintf(stderr, "Usage: ddc-bridge list | info | controls PROFILE | set PROFILE input|brightness|volume VALUE | status PROFILE [--is STATE] | disconnect PROFILE | reconnect PROFILE | reconnect-all | hdmi status|limit ID 2.0|ensure ID 2.0|strip IN OUT\n"); return 2;
         }
         NSArray *profiles = loadProfiles();
         if (!profiles.count) { fprintf(stderr, "The monitor profile catalog is missing or invalid.\n"); return 2; }
         if (info) {
-            NSDictionary *disconnected = nil; int code = 0;
-            if (disconnectedInfo(profiles, &disconnected, &code)) { printJSON(disconnected); return 0; }
-            if (code) return code;
+            NSArray *known = infoWithoutDDC(profiles);
+            if (known) { printJSON(@{@"monitors": known}); return 0; }
         }
-        Monitor m = findMonitor(profiles);
-        if (m.ambiguous) { fprintf(stderr, "Multiple supported monitors are connected. This version supports one at a time.\n"); return 6; }
-        if (!m.transport.service) { fprintf(stderr, "No supported monitor is available. Enable DDC/CI or request a profile on GitHub.\n"); return 3; }
+        Monitor found[kMaxMonitors] = {0};
+        int count = findMonitors(profiles, found);
+        if (!count) { fprintf(stderr, "No supported monitor is available. Enable DDC/CI or request a profile on GitHub.\n"); return 3; }
+        if (info) {
+            NSMutableArray *list = [NSMutableArray array];
+            for (int i = 0; i < count; i++) {
+                unsigned value = 0, maximum = 0;
+                BOOL ok = !found[i].ambiguous && readFeature(found[i].transport, 0x60, &value, &maximum);
+                [list addObject:@{@"profile": found[i].profile[@"id"], @"model": found[i].profile[@"name"], @"input": ok ? @(value) : (id)[NSNull null],
+                                  @"connection": @"connected", @"ambiguous": @(found[i].ambiguous)}];
+            }
+            printJSON(@{@"monitors": list}); return 0;
+        }
+        Monitor m = {0};
+        for (int i = 0; i < count; i++) if ([found[i].profile[@"id"] isEqual:@(argv[2])]) m = found[i];
+        if (!m.transport.service) { fprintf(stderr, "The connected monitor changed. Reopen the app menu before trying again.\n"); return 3; }
+        if (m.ambiguous) { fprintf(stderr, "Two monitors of this model are connected. Leave one connected to control it.\n"); return 6; }
         int result = 0;
-        if (!info && ![m.profile[@"id"] isEqual:@(argv[2])]) {
-            fprintf(stderr, "The connected monitor changed. Reopen the app menu before trying again.\n"); result = 3;
-        } else if (info) {
-            unsigned value = 0, maximum = 0;
-            BOOL ok = readFeature(m.transport, 0x60, &value, &maximum);
-            printJSON(@{@"profile": m.profile[@"id"], @"model": m.profile[@"name"], @"input": ok ? @(value) : (id)[NSNull null], @"connection": @"connected"});
-        } else if (controls) {
+        if (controls) {
             NSMutableDictionary *values = [NSMutableDictionary dictionary];
             for (NSString *name in m.profile[@"controls"]) {
                 uint8_t code = [name isEqual:@"brightness"] ? 0x10 : [name isEqual:@"volume"] ? 0x62 : 0;
@@ -202,7 +210,6 @@ int main(int rawCount, const char *rawArguments[]) {
                 } else printJSON(value);
             }
         }
-        CFRelease(m.transport.service);
         return result;
     }
 }

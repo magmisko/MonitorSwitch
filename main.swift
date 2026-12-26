@@ -10,9 +10,12 @@ struct MonitorProfile: Decodable {
     let ports: [Port]
     let controls: [String]
     let disconnect: Bool?
+    let manufacturer: String, productID: Int
+    var hdmiID: String { String(format: "%@-%04X", manufacturer, productID) }  // as `hdmi status` names a device
 }
 struct Catalog: Decodable { let schemaVersion: Int; let monitors: [MonitorProfile] }
-struct MonitorInfo: Decodable { let profile: String; let model: String; let input: Int?; let connection: String? }
+struct MonitorInfo: Decodable { let profile: String; let input: Int?; let connection: String; let ambiguous: Bool }
+struct MonitorList: Decodable { let monitors: [MonitorInfo] }
 struct ControlValue: Decodable {
     let available: Bool
     let value: Int?
@@ -107,6 +110,41 @@ final class ControlRow: NSView {
     }
 }
 
+// The name of a monitor above its own rows. A view, because the system draws a menu title without an action in gray.
+final class TitleRow: NSView {
+    private let label = NSTextField(labelWithString: "")
+    init(_ title: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        autoresizingMask = .width
+        label.font = .boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label); show(title)
+    }
+    required init?(coder: NSCoder) { fatalError("Not implemented") }
+    func show(_ title: String) {
+        label.stringValue = title; label.sizeToFit()
+        label.frame.origin = NSPoint(x: 14, y: 4)
+        frame.size.width = max(frame.width, label.frame.width + 28)
+    }
+}
+
+// One monitor or HDMI device in the menu: its name, its inputs, its Controls. `profile` is nil for a device without DDC control, such
+// as a capture input; `hdmi` is nil for a monitor that is not connected over HDMI.
+final class Section {
+    let profile: MonitorProfile?, hdmiID: String?
+    let title: TitleRow, titleItem = NSMenuItem()
+    let fixItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let controls = NSMenu(title: "Controls")
+    var ports: [NSMenuItem] = [], sliders: [String: ControlRow] = [:], versions: [NSMenuItem] = []
+    var reading = false
+    init(profile: MonitorProfile?, hdmiID: String?, name: String) {
+        self.profile = profile; self.hdmiID = hdmiID; title = TitleRow(name)
+        titleItem.title = name; titleItem.view = title
+        controls.autoenablesItems = false
+    }
+    func show(_ name: String) { if titleItem.title != name { titleItem.title = name; title.show(name) } }
+}
+
 final class HDMIDefaults: HDMIStore {
     private let defaults = UserDefaults.standard
     private func read<T: Decodable>(_ key: String) -> T? { defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
@@ -123,32 +161,24 @@ final class HDMIDefaults: HDMIStore {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
-    private let controlsMenu = NSMenu(title: "Controls")
-    private let hdmiMenu = NSMenu(title: "HDMI Mode")
+    private let settingsMenu = NSMenu(title: "Settings")
     private let hdmi = HDMIControl(store: HDMIDefaults())
     private var shownHDMI = HDMIView()
-    private var hdmiRows: [String: (line: NSMenuItem, options: [NSMenuItem], retry: NSMenuItem)] = [:]
-    private var hdmiShape: [[String]] = []
-    private let waitMenu = NSMenu(title: "Wait While These Apps Run")
-    private let waitItem = NSMenuItem(title: "Wait While These Apps Run", action: nil, keyEquivalent: "")
-    private let waitReminder = NSMenuItem(title: "No apps chosen, so a change will not wait or ask.", action: nil, keyEquivalent: "")
+    private let waitMenu = NSMenu(title: "Keep HDMI Unchanged While Running")
     private var hdmiObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
     private let printsMenu = CommandLine.arguments.contains("--print-menu")
-    private let currentItem = NSMenuItem(title: "Detecting monitor…", action: nil, keyEquivalent: "")
     private var profiles: [MonitorProfile] = []
-    private var profile: MonitorProfile?
-    private var currentInput: Int?
-    private var isDisconnected = false
+    private var monitors: [MonitorInfo] = []         // connected monitors with a profile
+    private var statusText = "Detecting monitors…"   // shown instead of monitors while there is none
+    private var activity: [String: String] = [:]     // profile id -> "Switching…" and the like
     private var connectionBusy = false
-    private var shownDisconnected = false
-    private var portItems: [NSMenuItem] = []
-    private var rows: [String: ControlRow] = [:]
+    private var sections: [Section] = []
+    private var shape: [[String]] = []
     private var hotkeys: [EventHotKeyRef] = []
     private var eventHandler: EventHandlerRef?
     private var shortcutsRegistered = true
     private var readingMonitor = false
-    private var readingControls = false
     private let worker = DispatchQueue(label: "sk.mk.InputSwitch.ddc")
     private let defaults = UserDefaults.standard
     private var namesWindow: NSWindow?
@@ -167,16 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let label = alias(for: port, profileID: model.id)
         return label.isEmpty ? port.name : "\(port.name) (\(label))"
     }
-    private func updateLabels() {
-        guard let profile else { return }
-        if isDisconnected { currentItem.title = "\(profile.name) · disconnected"; return }
-        for (port, entry) in zip(profile.ports, portItems) {
-            entry.title = displayName(port, in: profile)
-            entry.state = currentInput == port.code ? .on : .off
-        }
-        let input = currentInput.map { code in profile.ports.first { $0.code == code }.map { displayName($0, in: profile) } ?? "Input \(code)" }
-        currentItem.title = input.map { "\(profile.name) · \($0)" } ?? "\(profile.name) · status unavailable"
-    }
+    private func input(of profile: MonitorProfile) -> Int? { monitors.first { $0.profile == profile.id }?.input }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -186,23 +207,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         showIcon(badge: false)
-        menu.delegate = self; controlsMenu.delegate = self
-        menu.autoenablesItems = false; controlsMenu.autoenablesItems = false
+        menu.delegate = self; menu.autoenablesItems = false
+        settingsMenu.autoenablesItems = false; waitMenu.autoenablesItems = false
         loginItem.target = self; loginItem.action = #selector(toggleLogin)
         connectHDMI()
         shownHDMI = hdmi.view
-        rebuildMenu()
+        showMenu()
         statusItem.menu = menu
-        refreshMonitor()
+        refreshMonitors()
         if printsMenu { hdmi.readOnly = true; hdmi.refresh(); printMenuAndExit() } else { hdmi.start() }
     }
     private func showIcon(badge: Bool) {
-        let label = badge ? "MonitorSwitch, check HDMI Mode" : "MonitorSwitch"
+        let label = badge ? "MonitorSwitch, check HDMI" : "MonitorSwitch"
         statusItem.button?.image = NSImage(systemSymbolName: badge ? "display.trianglebadge.exclamationmark" : "display", accessibilityDescription: label)
         statusItem.button?.toolTip = label
     }
 
-    // MARK: HDMI mode (logic in HDMIControl.swift)
+    // MARK: HDMI (logic in HDMIControl.swift)
 
     private func connectHDMI() {
         hdmi.run = { [weak self] arguments, done in
@@ -222,21 +243,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hdmi.confirm = { device, apps in
             let alert = NSAlert(); alert.alertStyle = .warning
             alert.messageText = "\(ListFormatter.localizedString(byJoining: apps)) \(apps.count == 1 ? "is" : "are") running"
-            alert.informativeText = "Changing the HDMI mode reconfigures the Mac’s displays and interrupts the picture on \(device) for about 3 seconds."
+            alert.informativeText = "Changing the HDMI version reconfigures the Mac’s displays and interrupts the picture on \(device) for about 3 seconds."
             alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Change Anyway")
             NSApp.activate(ignoringOtherApps: true)
             return alert.runModal() == .alertSecondButtonReturn
         }
         hdmi.showError = { [weak self] title, text in self?.showError(title, data: Data(text.utf8)) }
-        hdmi.tellReplug = { device, limit in
-            let alert = NSAlert(); alert.messageText = "\(device) stays at \(limit.name) for now"
-            alert.informativeText = "Replug the HDMI cable or restart the Mac to use the new setting."
-            NSApp.activate(ignoringOtherApps: true); alert.runModal()
-        }
         hdmi.observe = { [weak self] on in self?.observeDisplays(on) }
         hdmi.changed = { [weak self] in self?.showHDMI() }
     }
-    // Only while a mode is chosen: a display change or a wake may have ended the limit. No timer, no polling.
+    // Only while a version is chosen: a display change or a wake may have ended the limit. No timer, no polling.
     private func observeDisplays(_ on: Bool) {
         guard on == hdmiObservers.isEmpty else { return }
         for (center, token) in hdmiObservers { center.removeObserver(token) }
@@ -257,49 +273,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard view != old else { return }
         shownHDMI = view
         if view.badge != old.badge { showIcon(badge: view.badge) }
-        if view.visible != old.visible { rebuildMenu() } else { fillHDMIMenu() }
+        showMenu()
     }
-    // One section per HDMI device. Rebuilt only when a device or its choices come or go; otherwise the rows are updated in place, so
-    // nothing moves under the pointer while the menu is open.
-    private func buildHDMIMenu(_ view: HDMIView) {
-        hdmiMenu.removeAllItems(); hdmiRows = [:]
-        hdmiMenu.autoenablesItems = false; waitMenu.autoenablesItems = false
-        func note(_ text: String) -> NSMenuItem { let entry = NSMenuItem(title: text, action: nil, keyEquivalent: ""); entry.isEnabled = false; return entry }
-        if let error = view.error { hdmiMenu.addItem(note(error)); hdmiMenu.addItem(.separator()) }
-        for row in view.rows {
-            let line = note(row.line), retry = item("Try Again", #selector(retryHDMI)); retry.representedObject = row.id
-            let options = ([nil] + row.options).map { (level: HDMILevel?) in
-                let entry = item(level?.name ?? "Automatic", #selector(chooseHDMI)); entry.representedObject = [row.id, level?.rawValue ?? ""]; return entry
-            }
-            hdmiRows[row.id] = (line, options, retry)
-            for entry in [.sectionHeader(title: row.name), line] + options + [retry, .separator()] { hdmiMenu.addItem(entry) }
-        }
-        waitItem.submenu = waitMenu; waitReminder.isEnabled = false
-        for entry in [waitItem, waitReminder, .separator(), note("Resolution and refresh rate are in System Settings."), note("MonitorSwitch cannot see whether the device receives a picture.")] { hdmiMenu.addItem(entry) }
-    }
-    private func fillHDMIMenu() {
-        let view = shownHDMI, shape = view.rows.map { [$0.id, $0.name] + $0.options.map(\.rawValue) } + [[view.error ?? ""]]
-        if shape != hdmiShape { hdmiShape = shape; buildHDMIMenu(view) }
-        for row in view.rows {
-            guard let items = hdmiRows[row.id] else { continue }
-            items.line.title = row.line; items.retry.isEnabled = row.canRetry
-            for (entry, level) in zip(items.options, [nil] + row.options) { entry.state = row.choice == level ? .on : .off }
-        }
-        waitReminder.isHidden = !view.waitApps.isEmpty
-        let listed = waitMenu.items.compactMap { $0.representedObject as? String }
-        guard waitMenu.items.isEmpty || listed != view.waitApps.map(\.bundleID) else { return }
+    private func fillWaitMenu() {
         waitMenu.removeAllItems()
-        for app in view.waitApps {
+        for app in shownHDMI.waitApps {
             let entry = item(app.name, #selector(removeWaitApp)); entry.state = .on
             entry.representedObject = app.bundleID; entry.toolTip = "Choose to remove \(app.name) from the list"; waitMenu.addItem(entry)
         }
-        if !view.waitApps.isEmpty { waitMenu.addItem(.separator()) }
+        if !shownHDMI.waitApps.isEmpty { waitMenu.addItem(.separator()) }
         waitMenu.addItem(item("Add Apps…", #selector(addWaitApps)))
     }
     @objc private func removeWaitApp(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { hdmi.removeWaitApp(id) } }
     @objc private func addWaitApps() {
         let panel = NSOpenPanel()
-        panel.message = "MonitorSwitch does not change an HDMI mode on its own while these apps run, and asks before a change you make."
+        panel.message = "MonitorSwitch does not change HDMI on its own while these apps run, and asks before a change you make."
         panel.prompt = "Add"; panel.allowedContentTypes = [.application]; panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         NSApp.activate(ignoringOtherApps: true)
@@ -312,8 +300,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hdmi.addWaitApps(apps)
         if !refused.isEmpty { showError("Could not add \(ListFormatter.localizedString(byJoining: refused))", data: Data("MonitorSwitch cannot recognise when it is running.".utf8)) }
     }
-    @objc private func chooseHDMI(_ sender: NSMenuItem) { if let choice = sender.representedObject as? [String] { hdmi.choose(choice[0], HDMILevel(rawValue: choice[1])) } }
-    @objc private func retryHDMI(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { hdmi.retry(id) } }
+    @objc private func chooseHDMI(_ sender: NSMenuItem) {
+        if let choice = sender.representedObject as? [String], let level = HDMILevel(rawValue: choice[1]) { hdmi.choose(choice[0], level) }
+    }
+    @objc private func explainHDMI(_ sender: NSMenuItem) {
+        guard let row = shownHDMI.rows.first(where: { $0.id == sender.representedObject as? String }), let problem = row.problem else { return }
+        let alert = NSAlert(); alert.messageText = row.name; alert.informativeText = problem
+        if row.canRetry { alert.addButton(withTitle: "Try Again"); alert.addButton(withTitle: "Cancel") }
+        NSApp.activate(ignoringOtherApps: true)
+        let answer = alert.runModal()
+        if row.canRetry { if answer == .alertFirstButtonReturn { hdmi.retry(row.id) } } else { hdmi.acceptResolution(row.id) }
+    }
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
         do {
@@ -328,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             func dump(_ menu: NSMenu, _ indent: String) {
                 for entry in menu.items where !entry.isHidden {
                     if entry.isSeparatorItem { print("\(indent)-----"); continue }
-                    print("\(indent)\(entry.state == .on ? "✓ " : "")\(entry.view != nil ? "(control)" : entry.title)\(entry.isEnabled ? "" : "  [disabled]")")
+                    print("\(indent)\(entry.state == .on ? "✓ " : "")\(entry.view is ControlRow ? "(control)" : entry.view is TitleRow ? "# " + entry.title : entry.title)\(entry.isEnabled ? "" : "  [disabled]")")
                     if let submenu = entry.submenu { dump(submenu, indent + "    ") }
                 }
             }
@@ -342,124 +339,166 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !key.isEmpty { entry.keyEquivalentModifierMask = [.control, .option, .command] }
         return entry
     }
-    private func rebuildMenu() {
-        menu.removeAllItems(); controlsMenu.removeAllItems(); portItems.removeAll(); rows.removeAll()
-        currentItem.isEnabled = false; menu.addItem(currentItem); menu.addItem(.separator())
-        shownDisconnected = isDisconnected
-        if profile != nil, isDisconnected {
-            menu.addItem(item("Reconnect Display", #selector(reconnectDisplay)))
-            menu.addItem(.separator())
-        } else if profile == nil {
-            menu.addItem(item("Reconnect Displays", #selector(reconnectAllDisplays)))
-            menu.addItem(.separator())
-        } else if let profile {
-            for (index, port) in profile.ports.enumerated() {
-                let entry = item(displayName(port, in: profile), #selector(selectPort), key: String(index + 1))
-                entry.tag = port.code; portItems.append(entry); menu.addItem(entry)
+
+    // MARK: The menu
+
+    // Every monitor with its name, its inputs and its Controls, one below the other; then the devices that are only on HDMI. Built anew
+    // only when a monitor or its choices come or go, otherwise updated in place, so nothing moves under the pointer.
+    private func showMenu() {
+        let hdmiOnly = shownHDMI.rows.filter { row in !monitors.contains { info in profiles.first { $0.id == info.profile }?.hdmiID == row.id } }
+        func versions(_ id: String?) -> [String] { shownHDMI.rows.first { $0.id == id }.map { [$0.id] + $0.options.map(\.rawValue) } ?? [] }
+        let wanted = monitors.map { info in [info.profile, info.connection, String(info.ambiguous)] + versions(profiles.first { $0.id == info.profile }?.hdmiID) }
+            + hdmiOnly.map { ["", $0.name] + versions($0.id) } + [[monitors.isEmpty ? statusText : "", String(shownHDMI.rows.isEmpty)]]
+        if wanted != shape || menu.items.isEmpty { shape = wanted; buildMenu(hdmiOnly) }
+        updateMenu()
+    }
+    private func buildMenu(_ hdmiOnly: [HDMIRow]) {
+        for entry in settingsMenu.items + menu.items { entry.submenu = nil }
+        menu.removeAllItems(); settingsMenu.removeAllItems(); sections = []
+        if monitors.isEmpty {
+            let none = NSMenuItem(title: statusText, action: nil, keyEquivalent: ""); none.view = TitleRow(statusText); menu.addItem(none)
+            menu.addItem(item("Reconnect Displays", #selector(reconnectAllDisplays))); menu.addItem(.separator())
+        }
+        var shortcut = 0
+        for info in monitors {
+            guard let profile = profiles.first(where: { $0.id == info.profile }) else { continue }
+            let hdmiRow = shownHDMI.rows.first { $0.id == profile.hdmiID }
+            let section = Section(profile: profile, hdmiID: hdmiRow?.id, name: profile.name)
+            sections.append(section); menu.addItem(section.titleItem)
+            if info.connection == "disconnected" { menu.addItem(tagged("Reconnect Display", #selector(reconnectDisplay), profile.id)); menu.addItem(.separator()); continue }
+            for port in info.ambiguous ? [] : profile.ports {
+                shortcut += 1
+                let entry = item(displayName(port, in: profile), #selector(selectPort), key: shortcut <= 9 ? String(shortcut) : "")
+                entry.tag = port.code; entry.representedObject = profile.id; section.ports.append(entry); menu.addItem(entry)
             }
-            menu.addItem(.separator())
-            for kind in profile.controls where kind == "brightness" || kind == "volume" {
+            for kind in profile.controls where !info.ambiguous && (kind == "brightness" || kind == "volume") {
                 let row = ControlRow(kind: kind)
-                row.onChange = { [weak self] row, value in self?.setControl(row, value: value) }
-                let entry = NSMenuItem(); entry.view = row; controlsMenu.addItem(entry); rows[kind] = row
+                row.onChange = { [weak self] row, value in self?.setControl(row, profile: profile.id, value: value) }
+                let entry = NSMenuItem(); entry.view = row; section.controls.addItem(entry); section.sliders[kind] = row
             }
-            if !rows.isEmpty {
-                let controls = NSMenuItem(title: "Controls", action: nil, keyEquivalent: "")
-                controls.submenu = controlsMenu; menu.addItem(controls); menu.addItem(.separator())
-            }
-            if profile.disconnect == true {
-                menu.addItem(item("Disconnect Display", #selector(disconnectDisplay)))
-                menu.addItem(.separator())
-            }
+            if let hdmiRow { addVersions(hdmiRow, to: section) }
+            if !section.controls.items.isEmpty { section.controls.addItem(.separator()) }
+            if profile.disconnect == true { section.controls.addItem(tagged("Disconnect Display", #selector(disconnectDisplay), profile.id)) }
+            section.controls.addItem(tagged("Port Names…", #selector(editNames), profile.id))
+            finish(section)
         }
-        if shownHDMI.visible {
-            fillHDMIMenu()
-            let entry = NSMenuItem(title: "HDMI Mode", action: nil, keyEquivalent: "")
-            hdmiMenu.supermenu?.items.first { $0.submenu === hdmiMenu }?.submenu = nil
-            entry.submenu = hdmiMenu; menu.addItem(entry); menu.addItem(.separator())
+        for row in hdmiOnly {
+            let section = Section(profile: nil, hdmiID: row.id, name: row.name)
+            sections.append(section); menu.addItem(section.titleItem)
+            addVersions(row, to: section); finish(section)
         }
-        let names = item("Port Names…", #selector(editNames))
-        names.keyEquivalent = ","; names.keyEquivalentModifierMask = [.command]; names.isEnabled = profile != nil && !isDisconnected
-        menu.addItem(names)
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(loginItem)
-        menu.addItem(item("About MonitorSwitch…", #selector(about)))
+        settingsMenu.addItem(loginItem)
+        if !shownHDMI.rows.isEmpty {
+            let wait = NSMenuItem(title: waitMenu.title, action: nil, keyEquivalent: ""); wait.submenu = waitMenu; settingsMenu.addItem(wait)
+        }
+        settingsMenu.addItem(item("About MonitorSwitch…", #selector(about)))
+        let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: ""); settings.submenu = settingsMenu; menu.addItem(settings)
         menu.addItem(item("Quit MonitorSwitch", #selector(quit)))
-        updateLabels(); registerShortcuts()
+        registerShortcuts()
+    }
+    private func tagged(_ title: String, _ action: Selector, _ id: String) -> NSMenuItem { let entry = item(title, action); entry.representedObject = id; return entry }
+    private func addVersions(_ row: HDMIRow, to section: Section) {
+        if !section.controls.items.isEmpty { section.controls.addItem(.separator()) }
+        for level in row.options {
+            let entry = item(level.name, #selector(chooseHDMI)); entry.representedObject = [row.id, level.rawValue]
+            section.versions.append(entry); section.controls.addItem(entry)
+        }
+    }
+    // Controls, and above it one row that is there only when something about HDMI needs the user.
+    private func finish(_ section: Section) {
+        section.fixItem.target = self; section.fixItem.action = #selector(explainHDMI); section.fixItem.representedObject = section.hdmiID
+        section.fixItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")
+        section.fixItem.isHidden = true; menu.addItem(section.fixItem)
+        if !section.controls.items.isEmpty {
+            section.controls.delegate = self
+            let controls = NSMenuItem(title: "Controls", action: nil, keyEquivalent: ""); controls.submenu = section.controls; menu.addItem(controls)
+        }
+        menu.addItem(.separator())
+    }
+    private func updateMenu() {
+        for section in sections {
+            let row = shownHDMI.rows.first { $0.id == section.hdmiID }
+            if let profile = section.profile {
+                let info = monitors.first { $0.profile == profile.id }
+                let state = activity[profile.id] ?? (info?.connection == "disconnected" ? "disconnected" : info?.ambiguous == true ? "two of this model, leave one connected" : info?.input == nil ? "input unknown" : nil)
+                section.show(profile.name + (state.map { " · \($0)" } ?? ""))
+                for (port, entry) in zip(profile.ports, section.ports) { entry.title = displayName(port, in: profile); entry.state = info?.input == port.code ? .on : .off }
+            }
+            if let row {
+                if section.profile == nil { section.show(row.name + (row.working ? " · switching…" : "")) }
+                for (level, entry) in zip(row.options, section.versions) { entry.state = row.selected == level ? .on : .off }
+                section.fixItem.title = "HDMI Needs Attention…"
+            }
+            section.fixItem.isHidden = row?.problem == nil
+        }
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        fillWaitMenu()
     }
 
     func menuWillOpen(_ opening: NSMenu) {
-        if opening === controlsMenu { refreshControls() } else if opening === menu {
-            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-            refreshMonitor(); hdmi.refresh()
-        }
+        if opening === menu { loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off; refreshMonitors(); hdmi.refresh() }
+        else if let section = sections.first(where: { $0.controls === opening }) { refreshControls(section) }
     }
-    private func refreshMonitor() {
+    private func refreshMonitors() {
         guard !readingMonitor else { return }
         readingMonitor = true
         worker.async {
-            let result = Bridge.run(["info"])
-            let info = result.0 == 0 ? try? JSONDecoder().decode(MonitorInfo.self, from: result.1) : nil
+            let result = Bridge.run(["info"], timeout: 12)  // several monitors are read one after the other
+            let list = result.0 == 0 ? try? JSONDecoder().decode(MonitorList.self, from: result.1) : nil
             DispatchQueue.main.async {
                 self.readingMonitor = false
-                let previous = self.profile?.id
-                self.profile = info.flatMap { data in self.profiles.first { $0.id == data.profile } }
-                self.currentInput = info?.input
-                self.isDisconnected = info?.connection == "disconnected"
-                if self.profile == nil { self.currentItem.title = "No supported monitor available" }
-                if previous != self.profile?.id || self.shownDisconnected != self.isDisconnected || (self.portItems.isEmpty && self.profile != nil && !self.isDisconnected) { self.rebuildMenu() }
-                else { self.updateLabels() }
-                if CommandLine.arguments.contains("--settings"), self.namesWindow == nil, self.profile != nil { self.editNames() }
+                self.monitors = (list?.monitors ?? []).filter { info in self.profiles.contains { $0.id == info.profile } }
+                self.statusText = "No supported monitor available"
+                self.showMenu()
+                if CommandLine.arguments.contains("--settings"), self.namesWindow == nil, let first = self.monitors.first { self.openNames(first.profile) }
             }
         }
     }
-    private func refreshControls() {
-        guard let profile, !isDisconnected, !readingControls else { return }
-        readingControls = true
-        let id = profile.id
+    private func refreshControls(_ section: Section) {
+        guard let id = section.profile?.id, !section.sliders.isEmpty, !section.reading else { return }
+        section.reading = true
         worker.async {
             let result = Bridge.run(["controls", id])
             let values = result.0 == 0 ? try? JSONDecoder().decode([String: ControlValue].self, from: result.1) : nil
             DispatchQueue.main.async {
-                self.readingControls = false
-                guard self.profile?.id == id else { return }
-                for (kind, row) in self.rows { row.show(values?[kind]) }
+                section.reading = false
+                for (kind, row) in section.sliders { row.show(values?[kind]) }
             }
         }
     }
-    private func setControl(_ row: ControlRow, value: Int) {
-        guard let profile else { return }
-        let id = profile.id, kind = row.kind
+    private func setControl(_ row: ControlRow, profile id: String, value: Int) {
+        let kind = row.kind
         worker.async {
             let result = Bridge.run(["set", id, kind, String(value)])
             let readback = result.0 == 0 ? try? JSONDecoder().decode(ControlValue.self, from: result.1) : nil
             DispatchQueue.main.async {
-                guard self.profile?.id == id else { return }
-                self.rows[kind]?.show(readback, completingWrite: true)
+                row.show(readback, completingWrite: true)
                 if result.0 != 0 { self.showError("Could not change \(kind)", data: result.1) }
             }
         }
     }
-    private func changeConnection(_ arguments: [String], failure: String) {
+    private func changeConnection(_ arguments: [String], of id: String? = nil, failure: String) {
         guard !connectionBusy else { return }
         connectionBusy = true
-        currentItem.title = "Working…"
+        if let id { activity[id] = "working…" } else { statusText = "Working…" }
+        showMenu()
         worker.async {
             let result = Bridge.run(arguments, timeout: Bridge.displayTimeout, timeoutHelp: Bridge.displayTimeoutHelp)
             DispatchQueue.main.async {
                 self.connectionBusy = false
+                if let id { self.activity[id] = nil }
                 if result.0 != 0 { self.showError(failure, data: result.1) }
-                self.refreshMonitor()
+                self.refreshMonitors()
             }
         }
     }
-    @objc private func disconnectDisplay() {
-        guard let profile, profile.disconnect == true else { return }
-        changeConnection(["disconnect", profile.id], failure: "Could not disconnect the display")
+    @objc private func disconnectDisplay(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        changeConnection(["disconnect", id], of: id, failure: "Could not disconnect the display")
     }
-    @objc private func reconnectDisplay() {
-        guard let profile else { return }
-        changeConnection(["reconnect", profile.id], failure: "Could not reconnect the display")
+    @objc private func reconnectDisplay(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        changeConnection(["reconnect", id], of: id, failure: "Could not reconnect the display")
     }
     @objc private func reconnectAllDisplays() {
         changeConnection(["reconnect-all"], failure: "Could not reconnect displays")
@@ -468,29 +507,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = Bridge.message(data)
         NSApp.activate(ignoringOtherApps: true); alert.runModal()
     }
-    @objc private func selectPort(_ sender: NSMenuItem) { select(sender.tag) }
-    private func select(_ code: Int) {
-        guard !isDisconnected, let profile, profile.ports.contains(where: { $0.code == code }) else { return }
-        let id = profile.id
-        currentItem.title = "Switching…"
+    @objc private func selectPort(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { select(sender.tag, on: id) } }
+    private func select(_ code: Int, on id: String) {
+        guard profiles.first(where: { $0.id == id })?.ports.contains(where: { $0.code == code }) == true else { return }
+        activity[id] = "switching…"; showMenu()
         worker.async {
             let result = Bridge.run(["set", id, "input", String(code)])
             DispatchQueue.main.async {
-                guard self.profile?.id == id else { return }
-                if result.0 != 0 { self.showError("Could not change the monitor input", data: result.1) }
-                else { self.currentItem.title = "Command sent" }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.refreshMonitor() }
+                if result.0 != 0 { self.activity[id] = nil; self.showError("Could not change the monitor input", data: result.1) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.activity[id] = nil; self.refreshMonitors() }
             }
         }
     }
+    // The shortcuts count through the inputs of all monitors in the order of the menu.
+    private var shortcutPorts: [(profile: MonitorProfile, port: Port)] {
+        sections.flatMap { section in section.ports.isEmpty ? [] : (section.profile.map { profile in profile.ports.map { (profile, $0) } } ?? []) }
+    }
     func selectShortcut(_ index: Int) {
-        guard !isDisconnected, let ports = profile?.ports, ports.indices.contains(index) else { return }
-        select(ports[index].code)
+        let ports = shortcutPorts
+        if ports.indices.contains(index) { select(ports[index].port.code, on: ports[index].profile.id) }
     }
 
-    @objc private func editNames() {
-        if let namesWindow, namesWindow.isVisible { NSApp.activate(ignoringOtherApps: true); namesWindow.makeKeyAndOrderFront(nil); return }
-        guard let profile else { return }
+    @objc private func editNames(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { openNames(id) } }
+    private func openNames(_ id: String) {
+        if let namesWindow, namesWindow.isVisible {
+            if editingProfile?.id == id { NSApp.activate(ignoringOtherApps: true); namesWindow.makeKeyAndOrderFront(nil); return }
+            namesWindow.close()
+        }
+        guard let profile = profiles.first(where: { $0.id == id }) else { return }
         editingProfile = profile
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 155 + profile.ports.count * 34), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Port Names"; window.isReleasedWhenClosed = false; window.isRestorable = false
@@ -532,12 +576,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         var models = defaults.dictionary(forKey: "portAliasesByModel") as? [String: [String: String]] ?? [:]
         models[model.id] = names; defaults.set(models, forKey: "portAliasesByModel")
-        updateLabels(); namesWindow?.close()
+        showMenu(); namesWindow?.close()
     }
     @objc private func about() {
         let alert = NSAlert(); alert.messageText = "MonitorSwitch"
-        let model = profile?.name ?? "No supported monitor connected"
-        let shortcuts = profile.map { model in model.ports.enumerated().map { "⌃⌥⌘\($0.offset + 1) — \(displayName($0.element, in: model))" }.joined(separator: "\n") } ?? ""
+        let ports = shortcutPorts, names = Set(ports.map(\.profile.id)).count
+        let shortcuts = ports.prefix(9).enumerated().map { "⌃⌥⌘\($0.offset + 1) — \(names > 1 ? $0.element.profile.name + ": " : "")\(displayName($0.element.port, in: $0.element.profile))" }.joined(separator: "\n")
+        let model = ports.isEmpty ? "No supported monitor connected" : names > 1 ? "\(names) monitors" : ports[0].profile.name
         let collision = shortcutsRegistered ? "" : "\n\nA shortcut is in use by another app. You can still use the menu."
         alert.informativeText = "\(model)\n\n\(shortcuts)\n\nBrightness and volume are under Controls. If switching back fails, use the monitor’s input button.\(collision)\n\nDDC transport includes m1ddc, © 2021 waydabber, MIT License."
         alert.addButton(withTitle: "OK"); alert.addButton(withTitle: "Monitor Support…")
@@ -561,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if result != noErr { shortcutsRegistered = false; return }
         }
         let keys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
-        for index in 0..<(isDisconnected ? 0 : (profile?.ports.count ?? 0)) where index < keys.count {
+        for index in 0..<shortcutPorts.count where index < keys.count {
             var ref: EventHotKeyRef?
             let result = RegisterEventHotKey(UInt32(keys[index]), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x4d4b4953, id: UInt32(index + 1)), GetApplicationEventTarget(), 0, &ref)
             if result == noErr, let ref { hotkeys.append(ref) } else { shortcutsRegistered = false }
