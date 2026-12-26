@@ -285,6 +285,7 @@ class HdmiPolicyTests(unittest.TestCase):
     def test_a_capture_input_never_stays_at_1920x1200_when_the_last_resolution_is_gone(self):
         out = self.ok([BUILTIN, card(modeAfterApply=WUXGA, modesAfterApply=[WUXGA, HD60])], None, 'limit', CARD, '1.4', '--mode', argument(UHD60))
         self.assertEqual((out['modeToSet'], out['modeRestored']), (HD60, False))
+        self.assertIsNone(self.ok([BUILTIN, card(modes=[WUXGA])], None, 'limit', CARD, '2.0')['modeToSet'], 'not offered, so not promised')
 
     def test_without_a_known_resolution_the_mac_decides_except_1920x1200_on_a_capture_input(self):
         self.assertIsNone(self.ok([BUILTIN, monitor(modeAfterApply=WUXGA)], [service(monitor_edid())], 'limit', MONITOR, '2.0')['modeToSet'])
