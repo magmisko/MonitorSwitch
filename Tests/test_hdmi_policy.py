@@ -177,6 +177,13 @@ class HdmiPolicyTests(unittest.TestCase):
         self.assertEqual([(d['id'], d['level']) for d in found], [(CARD, None), (MONITOR, '2.1')])
         self.refused(15, None, [service(broken)], 'limit', CARD, '2.0')
 
+    def test_a_device_with_a_broken_base_block_is_listed_as_unreadable(self):
+        checksum, short = load_fixture(), load_fixture()[:128]
+        checksum[127] ^= 1
+        for edid in (checksum, short):
+            self.assertEqual([(d['id'], d['level']) for d in self.status(None, [service(edid)])], [(CARD, None)])
+            self.refused(15, None, [service(edid)], 'limit', CARD, '2.0')
+
     def test_status_booleans_are_json_booleans_and_no_serial_is_printed(self):
         edid = load_fixture()
         edid[12:16] = bytes([0xDE, 0xAD, 0xBE, 0xEF])
@@ -272,6 +279,12 @@ class HdmiPolicyTests(unittest.TestCase):
     def test_a_resolution_the_limited_link_does_not_offer_is_not_forced(self):
         out = self.ok([BUILTIN, card(modeAfterApply=HD60, modesAfterApply=[HD60, HD50])], None, 'limit', CARD, '1.4', '--mode', argument(UHD60))
         self.assertIsNone(out['modeToSet'])
+        self.assertIs(out['modeRestored'], False, 'said, not hidden')
+        self.assertIs(self.ok([BUILTIN, card(modeAfterApply=HD60)], None, 'limit', CARD, '2.0', '--mode', argument(UHD60))['modeRestored'], True)
+
+    def test_a_capture_input_never_stays_at_1920x1200_when_the_last_resolution_is_gone(self):
+        out = self.ok([BUILTIN, card(modeAfterApply=WUXGA, modesAfterApply=[WUXGA, HD60])], None, 'limit', CARD, '1.4', '--mode', argument(UHD60))
+        self.assertEqual((out['modeToSet'], out['modeRestored']), (HD60, False))
 
     def test_without_a_known_resolution_the_mac_decides_except_1920x1200_on_a_capture_input(self):
         self.assertIsNone(self.ok([BUILTIN, monitor(modeAfterApply=WUXGA)], [service(monitor_edid())], 'limit', MONITOR, '2.0')['modeToSet'])

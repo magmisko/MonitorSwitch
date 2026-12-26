@@ -13,7 +13,7 @@ struct HDMIMode: Codable, Equatable {
     let width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, refresh: Double
     var text: String {
         let rate = abs(refresh - refresh.rounded()) <= 0.02 ? String(Int(refresh.rounded())) : String(format: "%.2f", refresh)
-        return "\(width) x \(height) at \(rate) Hz"
+        return "\(width) x \(height)\(pixelWidth == width ? "" : " scaled") at \(rate) Hz"
     }
     var argument: String { "\(width)x\(height)/\(pixelWidth)x\(pixelHeight)@\(refresh)" }
 }
@@ -24,8 +24,11 @@ struct HDMIDevice: Decodable {
 }
 private struct HDMIStatus: Decodable { let devices: [HDMIDevice] }
 
-// Kept per device: the chosen limit and the last resolution the user had with it, set in System Settings.
-struct HDMIChoice: Codable, Equatable { var name: String, limit: HDMILevel, mode: HDMIMode? }
+private struct HDMIResult: Decodable { let modeRestored: Bool?, mode: HDMIMode? }
+
+// Kept per device: the chosen limit and the last resolution the user had with it, set in System Settings. `instead`: what the Mac
+// shows when that resolution could not be put back.
+struct HDMIChoice: Codable, Equatable { var name: String, limit: HDMILevel, mode: HDMIMode?; var instead: HDMIMode? = nil }
 // An app the user chose under "Wait While These Apps Run". The code names none; the list lives only in the user's settings.
 struct HDMIWaitApp: Codable, Equatable { let bundleID: String, name: String }
 
@@ -54,6 +57,7 @@ final class HDMIControl {
     private var devices: [HDMIDevice] = []
     private var statusError: String?
     private var problems: [String: String] = [:]      // device id -> why its last change failed
+    private var vanished: Set<String> = []            // of those, the devices that did not come back after a change
     private var waitingFor: [String: String] = [:]    // device id -> the chosen app that holds its change back
     private var working: String?                      // the device a click is changing
     private var busy = false                          // a helper runs
@@ -128,6 +132,8 @@ final class HDMIControl {
             for device in self.devices where self.store.choices[device.id].map({ self.reached(device, $0.limit) }) == true {
                 self.problems[device.id] = nil; self.waitingFor[device.id] = nil
             }
+            // A failure of a device that is not connected any more warns about nothing, unless the change itself lost it.
+            if read != nil { for id in self.problems.keys where !self.vanished.contains(id) && !self.devices.contains(where: { $0.id == id }) { self.problems[id] = nil } }
             done()
         }
     }
@@ -140,26 +146,37 @@ final class HDMIControl {
             guard let choice = store.choices[device.id] else { continue }
             if reached(device, choice.limit) {
                 // The resolution belongs to System Settings; the last one is kept so that it can be put back after a loss.
-                if let mode = device.mode, mode != choice.mode { store.choices[device.id]?.mode = mode }
+                // One that could not be put back does not count as the user's: it is tried again after the next loss.
+                if let mode = device.mode, mode != choice.instead, mode != choice.mode || choice.instead != nil {
+                    store.choices[device.id]?.mode = mode; store.choices[device.id]?.instead = nil
+                }
             } else if !readOnly, kind == .apply || (kind == .repair && problems[device.id] == nil), !device.dark, !device.ambiguous, device.level != nil {
                 if let app = runningWaitApps.first { waitingFor[device.id] = app.name } else if !ensures.contains(device.id) { ensures.append(device.id) }
             }
         }
+        var stays: [(String, HDMILevel)] = []
         for id in explain {
             guard let device = devices.first(where: { $0.id == id }), let limit = device.limit, !clicks.contains(id) else { continue }
-            if limit < store.choices[id]?.limit ?? .v21 { tellReplug(device.name, limit) }
+            if limit < store.choices[id]?.limit ?? .v21 { stays.append((device.name, limit)) }
         }
         explain = []
-        finish()
+        finish()  // before an alert: it may stay open for long, and other devices must not wait for it
+        for (name, limit) in stays { tellReplug(name, limit) }
     }
-    private func change(_ verb: String, _ id: String, _ choice: HDMIChoice, _ done: @escaping (Int32, String) -> Void) {
-        run(["hdmi", verb, id, choice.limit.rawValue] + (choice.mode.map { ["--mode", $0.argument] } ?? []), done)
+    // `lost`: the resolution the Mac shows, when the last one could not be put back.
+    private func change(_ verb: String, _ id: String, _ choice: HDMIChoice, _ done: @escaping (_ code: Int32, _ message: String, _ lost: HDMIMode?) -> Void) {
+        run(["hdmi", verb, id, choice.limit.rawValue] + (choice.mode.map { ["--mode", $0.argument] } ?? [])) { code, output in
+            if self.store.choices[id] != nil { self.problems[id] = code == 0 || code == 3 ? nil : output }  // 3: gone meanwhile
+            if code == 10 { self.vanished.insert(id) } else { self.vanished.remove(id) }
+            let result = code == 0 ? try? JSONDecoder().decode(HDMIResult.self, from: Data(output.utf8)) : nil
+            done(code, output, result?.modeRestored == false ? result?.mode : nil)
+        }
     }
     private func ensure(_ id: String) {
         guard let choice = store.choices[id], !readOnly else { pump(); return }
         busy = true; waitingFor[id] = nil
-        change("ensure", id, choice) { code, message in
-            if self.store.choices[id] != nil { self.problems[id] = code == 0 || code == 3 ? nil : message }  // 3: gone meanwhile
+        change("ensure", id, choice) { _, _, lost in
+            if let lost { self.store.choices[id]?.instead = lost }
             self.nextRead = max(self.nextRead, .look); self.finish()
         }
     }
@@ -174,11 +191,12 @@ final class HDMIControl {
             guard apps.isEmpty || device?.dark == true || self.confirm(choice.name, apps.map(\.name)) else {
                 self.store.choices[id] = old; self.explain.remove(id); self.observe(!self.store.choices.isEmpty); self.finish(); return
             }
-            self.change("limit", id, choice) { code, message in
-                if self.store.choices[id] != nil { self.problems[id] = code == 0 ? nil : message }
-                self.nextRead = max(self.nextRead, .look)
+            self.change("limit", id, choice) { code, message, lost in
+                self.nextRead = max(self.nextRead, .look); self.finish()
                 if code != 0 { self.showError("Could not set \(choice.name) to \(choice.limit.name)", message) }
-                self.finish()
+                else if let lost, let last = choice.mode {
+                    self.showError("\(choice.name) now runs at \(lost.text)", "The last resolution, \(last.text), could not be put back. You can choose another one in System Settings.")
+                }
             }
         }
     }
@@ -195,7 +213,7 @@ final class HDMIControl {
         return view
     }
     private func row(_ device: HDMIDevice) -> HDMIRow {
-        let choice = store.choices[device.id]?.limit
+        let stored = store.choices[device.id], choice = stored?.limit
         var row = HDMIRow(id: device.id, name: device.name, choice: choice)
         row.options = HDMILevel.limits.filter { $0 <= device.native ?? .v21 || $0 == choice }
         let mode = device.mode.map { " · " + $0.text } ?? ""
@@ -207,12 +225,14 @@ final class HDMIControl {
             if let problem = problems[device.id] { row.line = problem }
             else if device.dark { row.line = "Connected, but the Mac shows no display for it" }
             else if let app = waitingFor[device.id] { row.line = "Waiting while \(app) is running · up to \(level.name)" }
+            else if device.pending, let limit = device.limit { row.line = "Limited to \(limit.name), resolution not set yet\(mode)" }
             else { row.line = "Not limited · up to \(level.name)\(mode)" }
         }
         else if device.dark { row.line = "Connected, but the Mac shows no display for it" }
         else if let limit = device.limit, limit < choice ?? .v21 { row.line = "\(limit.name) until you replug the cable\(mode)" }
-        else if device.limit != nil { row.line = "Limited to \(level.name)\(mode)" }
+        else if let limit = device.limit { row.line = "Limited to \(limit.name)\(mode)" }
         else { row.line = "Up to \(level.name)\(mode)" }
+        if choice != nil, row.warns == false, let last = stored?.mode, let instead = stored?.instead, instead == device.mode { row.warns = true; row.line += " instead of \(last.text)" }
         return row
     }
 }

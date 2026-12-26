@@ -16,7 +16,8 @@ the resolutions that fit. The resolution itself stays in System Settings.
 
 - `ddc-bridge hdmi limit ID 2.0|1.4` reads the live EDID, hides what is above the limit in the HDMI Forum block, fixes that block's
   checksum, checks the edit again and gives it to macOS as a virtual EDID (`IOAVServiceSetVirtualEDIDMode`, private, found with `dlsym`).
-  HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags **(unverified on hardware)**.
+  HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags **(unverified on hardware)**; it keeps the
+  4:2:0 formats, so the Mac may still offer 2160p60 in 4:2:0, which fits the HDMI 1.4 clock.
 - **Which devices:** external AV services that macOS itself reports as HDMI (`Transport` / `Downstream` of the framebuffer). The EDID cannot
   tell: a PG42UQ on DisplayPort has an HDMI block too. Never the built-in display. The id is manufacturer and product (`BMD-0000`); two devices of
   one model are shown and refused. No serial number is stored or printed.
@@ -26,8 +27,10 @@ the resolutions that fit. The resolution itself stays in System Settings.
 - **Only downwards.** Automatic, or a higher mode, takes effect after a replug or a restart. Taking the virtual EDID away live left the display dark
   until a replug (measured), so the menu never does it; `hdmi reset ID` exists on the command line only.
 - **Resolution:** the app remembers the last one the user had with the limit. After an apply the helper puts it back (`--mode`) if macOS chose another one and the
-  limited link offers it. Without a remembered one the Mac's choice stays. The one exception is a Blackmagic input: its preferred mode is
-  1920x1200, which no card captures, so a mode that is not a video format becomes 1080p60.
+  limited link offers it. Without a remembered one, or when it is not offered, the Mac's choice stays. The one exception is a Blackmagic input: its
+  preferred mode is 1920x1200, which no card captures, so a mode that is not a video format becomes 1080p60. A resolution that could not be put back is
+  said (`modeRestored: false`): after a click in an alert, after an automatic restore in the state line and the icon. The app keeps it and tries again after
+  the next loss, until the user sets another resolution or clicks the mode.
 - The public mode list leaves out 3840x2160 with one pixel per point (measured), so the helper falls back to the window server's own list
   (`CGSGetDisplayModeDescriptionOfLength`, `CGSConfigureDisplayMode`, through `dlsym`). Setting a mode that way is **(unverified on hardware)**.
 - Four applies for one device in 60 s are taken for a loop (exit 13). An apply that stopped halfway (`modePending`) is finished by the next `ensure`.
@@ -35,12 +38,13 @@ the resolutions that fit. The resolution itself stays in System Settings.
 ## Menu and events (`HDMIControl.swift`)
 
 - **HDMI Mode** shows when at least one HDMI device is connected, with a section per device: the state, the choices up to what the device can do, **Try Again**.
-- State is read at launch, when the menu opens and after a change, only while an external display is online. While a mode is chosen the app also observes display
-  changes, wakes and the end of a chosen app, reads the state then, and runs `hdmi ensure` only for a device that lost its limit. One helper at a time. No timer.
+- State is read at launch, when the menu opens and after a change, only while an external display is online or a limit was set before (`hdmi.json`). While a mode is chosen the app also observes display
+  changes, wakes and the end of a chosen app, reads the state then (also with no display online: an input may be dark), and runs `hdmi ensure` only for a device that lost its limit. One helper at a time. No timer.
   Without a choice nothing is observed.
 - Opening the menu repairs a loss that sent no notification, but does not repeat a known failure. `--print-menu` never starts a change.
 - The user chooses apps under "Wait While These Apps Run" (no app is built in). While one runs, the automatic change is held back, shown, and made when that app quits.
   A manual change then asks first; Cancel brings the old choice back. It is decided on a state read for that click.
+  A dark input has no picture to interrupt, so it does not ask. After a failure the new choice stays, with the reason and **Try Again**.
 - A connected device without a display is "dark". It is never touched automatically; choosing a mode or **Try Again** applies the limit again **(unverified on hardware)**.
 - The icon warns only when a chosen mode is not active on a connected device, or a device did not come back after a change. An unplugged device warns about nothing.
 
@@ -62,6 +66,10 @@ other displays blink; other Macs and macOS versions.
 ## Limits
 
 - The limit is volatile and MonitorSwitch must run to restore it. It cannot see whether the device receives a picture.
+- The id is the product, not the unit. Devices that share a product code share one choice; Blackmagic inputs may all be `BMD-0000` **(unverified)**.
+- An unplugged device is not in the menu, so its choice can be changed only when it is connected again.
+- Interlaced modes are not told apart from progressive ones. macOS offered none on the tested Mac.
+- With an adapter or hub the limit applies to what the Mac sees; the adapter may train its own link to the device.
 - "Up to HDMI 2.1" is what the device announces, not a measurement of the link.
 
 ## Tests

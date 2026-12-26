@@ -53,12 +53,12 @@ Some HDMI devices announce more than they can handle, and the Mac always takes t
 
 - **Resolution and refresh rate stay in System Settings ▸ Displays.** macOS offers what fits the chosen mode. MonitorSwitch remembers what you set there and puts it back if it has to restore the mode.
 - **A lower mode starts at once**, with an interruption of about 3 seconds. **Automatic or a higher mode starts after you replug the HDMI cable** or restart the Mac.
-- **The choice is kept for that device.** MonitorSwitch restores it after a replug, a wake or a restart, and does nothing while it is active, so a recording is not interrupted. The app must be running; **Start at Login** is in the menu.
+- **The choice is kept for that device.** When it is lost after a replug, a wake or a restart, MonitorSwitch sets it again. It does nothing while the mode is active, so a recording is not interrupted. The app must be running; **Start at Login** is in the menu.
 - **Wait While These Apps Run:** add the apps you present or record with (choose an app in the list to remove it). While one of them runs, MonitorSwitch changes nothing on its own and asks before a change you make. The list is empty at first and stays on your Mac.
-- The menu bar icon gets a warning mark when a chosen mode is not active. MonitorSwitch cannot see whether the device receives a picture.
+- The menu bar icon gets a warning mark when a chosen mode is not active or the last resolution could not be put back. MonitorSwitch cannot see whether the device receives a picture.
 - Another display must be on: MonitorSwitch does not change the only active display, because it could stay dark. Two devices of the same model cannot be told apart, so leave one connected.
 - It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error.
-- **Tested** with HDMI 2.0 on a DeckLink 8K Pro G2 and a MacBook Pro (M4 Max). HDMI 1.4, other devices and adapters are **not verified**.
+- **Tested** so far: limiting a DeckLink 8K Pro G2 to HDMI 2.0 from a MacBook Pro (M4 Max), with a development build. Restoring after a replug, sleep or restart, HDMI 1.4, other devices and adapters are **not verified** yet.
 - **If the display stays dark, in this order:** 1. **Try Again** in the menu; 2. choose **Automatic** and replug the HDMI cable; 3. restart the Mac.
 
 For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CONTRIBUTING.md)):

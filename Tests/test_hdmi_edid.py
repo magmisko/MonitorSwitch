@@ -1,4 +1,4 @@
-"""EDID edit rules of the HDMI mode feature (docs/hdmi-mode.md, E1-E15).
+"""EDID edit rules of the HDMI mode feature (docs/hdmi-mode.md, E1-E16).
 Runs `ddc-bridge hdmi strip IN OUT [2.0|1.4]` on files only: no display, no private API.
 
 Exit codes of `hdmi strip`: 0 changed, 14 nothing to change, 15 malformed EDID, 2 usage. A refusal never writes the output file.
@@ -249,6 +249,12 @@ class HdmiEdidTests(unittest.TestCase):
         edid = load_fixture()
         edid[HF:HF + 8] = bytes([0x67, 0x01, 0x02, 0x03, 0, 0, 0, 0])  # another vendor's block instead of the HDMI Forum one
         self.assert_refused(fix(edid), 14, name='e15')
+
+    def test_e16_frl_without_a_fast_tmds_clock_can_be_limited(self):
+        edid = load_fixture()
+        edid[HF + 5], edid[HF + 6] = 0, 0
+        rc, info, err, out = self.strip(fix(edid), name='e16')
+        self.assertEqual((rc, info['levelBefore'], info['levelAfter'], out[BYTE7]), (0, '2.1', '1.4', 0x07), err)
 
     def test_usage_error_for_missing_arguments(self):
         done = subprocess.run([str(self.helper), 'hdmi', 'strip', str(self.work / 'x')], capture_output=True, text=True)

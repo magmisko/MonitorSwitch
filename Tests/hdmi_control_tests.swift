@@ -18,7 +18,7 @@ final class Rig {
     var calls: [[String]] = [], waiting: [() -> Void] = []
     var asked: [[String]] = [], errors: [String] = [], told: [String] = [], observing: [Bool] = []
     var live: [HDMIWaitApp] = [], answer = true, external = true, auto = true
-    var code: Int32 = 0, sentence = "", unreadable = false
+    var code: Int32 = 0, sentence = "", unreadable = false, lands: HDMIMode?  // `lands`: the helper cannot put the last resolution back
     var devices = [Fake(id: "CARD", name: "Card"), Fake(id: "TV", name: "TV")]
     let store = MemoryStore()
     lazy var control: HDMIControl = {
@@ -42,7 +42,9 @@ final class Rig {
             if devices[i].level > args[3] || devices[i].dark { devices[i].level = args[3]; devices[i].limit = args[3] }
             devices[i].dark = false; devices[i].pending = false
         }
-        done(0, "{}")
+        guard let lands, let i = devices.firstIndex(where: { $0.id == args[2] }) else { done(0, "{\"modeRestored\":true}"); return }
+        devices[i].mode = lands
+        done(0, "{\"modeRestored\":false,\"mode\":{\"width\":\(lands.width),\"height\":\(lands.height),\"pixelWidth\":\(lands.pixelWidth),\"pixelHeight\":\(lands.pixelHeight),\"refresh\":\(lands.refresh)}}")
     }
     func release() { let w = waiting; waiting = []; for f in w { f() } }
     func drain() { while !waiting.isEmpty { release() } }
@@ -211,6 +213,36 @@ test("C38 removing the app that held a change back applies it now; any other rem
     r.calls = []; r.control.removeWaitApp(recorder.bundleID); equal(r.calls, [])
 }
 test("C39 a resolution is shown with its real rate") {
-    equal(HDMIMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refresh: 59.94).text, "1920 x 1080 at 59.94 Hz")
+    equal(HDMIMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refresh: 59.94).text, "1920 x 1080 scaled at 59.94 Hz"); equal(uhd.text, "3840 x 2160 at 60 Hz")
+}
+test("C40 a resolution that could not be put back is said, kept and tried again") {
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.lands = hd; r.control.start(); equal(r.store.choices["CARD"]?.mode, uhd); equal(r.errors, [])
+    equal(r.row().line, "Limited to HDMI 2.0 · 1920 x 1080 at 60 Hz instead of 3840 x 2160 at 60 Hz"); check(r.control.view.badge, "badge")
+    r.calls = []; r.control.refresh(); r.control.displaysChanged(); equal(r.changes, []); equal(r.store.choices["CARD"]?.mode, uhd)
+    r.replug(); r.lands = nil; r.control.displaysChanged(); equal(r.changes, ["ensure CARD 2.0 --mode 3840x2160/3840x2160@60.0"])
+    r.devices[0].mode = uhd; r.control.displaysChanged(); check(!r.control.view.badge, "restored"); equal(r.store.choices["CARD"]?.instead, nil)
+}
+test("C41 another resolution from System Settings, or a click on the mode, ends that warning") {
+    let other = HDMIMode(width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refresh: 50)
+    let r = Rig(); r.chose("CARD", .v20, uhd); r.lands = hd; r.control.start(); r.devices[0].mode = other; r.control.displaysChanged(); equal(r.store.choices["CARD"]?.mode, other); check(!r.control.view.badge, "no badge")
+    let c = Rig(); c.chose("CARD", .v20, uhd); c.lands = hd; c.control.start(); c.calls = []; c.control.choose("CARD", .v20); equal(c.changes, []); equal(c.store.choices["CARD"]?.mode, hd); check(!c.control.view.badge, "no badge")
+}
+test("C42 a click that loses the resolution says so once and keeps the new one") {
+    let r = Rig(); r.control.start(); r.control.choose("CARD", .v20); r.lands = hd; r.control.choose("CARD", .v14)
+    equal(r.errors, ["Card now runs at 1920 x 1080 at 60 Hz: The last resolution, 3840 x 2160 at 60 Hz, could not be put back. You can choose another one in System Settings."])
+    equal(r.store.choices["CARD"]?.mode, hd); check(!r.control.view.badge, "no badge")
+}
+test("C43 an open alert does not hold back the other device") {
+    let r = Rig(); r.control.start(); r.chose("TV", .v20); r.control.showError = { _, _ in r.code = 0; r.control.displaysChanged(); equal(r.changes.last, "ensure TV 2.0") }
+    r.code = 9; r.control.choose("CARD", .v20)
+    let t = Rig(); t.control.start(); t.control.choose("CARD", .v20); t.chose("TV", .v20); t.control.tellReplug = { _, _ in t.control.displaysChanged(); equal(t.changes.last, "ensure TV 2.0") }; t.control.choose("CARD", nil)
+}
+test("C44 a failure of a device that was then unplugged leaves the menu") {
+    let r = Rig(); r.chose("CARD", .v20); r.code = 8; r.sentence = "Refused"; r.control.start(); check(r.control.view.badge, "badge"); r.devices.removeFirst(); r.control.displaysChanged()
+    equal(r.control.view.rows.map(\.id), ["TV"]); check(!r.control.view.badge, "no badge")
+}
+test("C45 a limit in force whose resolution is still open is not called unlimited") {
+    let r = Rig(); r.chose("CARD", .v20); r.devices[0].level = "2.0"; r.devices[0].limit = "2.0"; r.devices[0].pending = true; r.control.readOnly = true; r.control.refresh()
+    equal(r.row().line, "Limited to HDMI 2.0, resolution not set yet · 3840 x 2160 at 60 Hz")
 }
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

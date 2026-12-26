@@ -65,11 +65,7 @@ static int parseEDID(const uint8_t *e, size_t size, ParsedEDID *out, NSString **
     memset(out, 0, sizeof(*out));
     if (size < 128 || size % 128) { *why = @"The EDID is not a whole number of 128-byte blocks."; return kExitMalformed; }
     if (memcmp(e, header, 8)) { *why = @"The EDID header is wrong."; return kExitMalformed; }
-    if (!validBlock(e)) { *why = @"The EDID base block checksum is wrong."; return kExitMalformed; }
-    out->extensions = (int)(size / 128) - 1;
-    // HDMI 2.1 devices with more than one extension may count them in the first CTA data block instead (HF-EEODB).
-    BOOL counted = size > 128 && size >= 256 && e[128] == 0x02 && e[130] >= 7 && e[132] >> 5 == 7 && (e[132] & 0x1F) >= 2 && e[133] == 0x78 && e[134] == out->extensions;
-    if (e[126] != out->extensions && !counted) { *why = @"The EDID length does not match its extension count."; return kExitMalformed; }
+    // Who it is comes first, so that a device with broken data is listed as unreadable and not left out.
     unsigned id = ((unsigned)e[8] << 8) | e[9];
     for (int i = 0; i < 3; i++) {
         unsigned letter = (id >> (10 - 5 * i)) & 0x1F;
@@ -77,6 +73,11 @@ static int parseEDID(const uint8_t *e, size_t size, ParsedEDID *out, NSString **
         out->manufacturer[i] = (char)('A' + letter - 1);
     }
     out->vendor = id; out->product = e[10] | (unsigned)e[11] << 8;
+    if (!validBlock(e)) { *why = @"The EDID base block checksum is wrong."; return kExitMalformed; }
+    out->extensions = (int)(size / 128) - 1;
+    // HDMI 2.1 devices with more than one extension may count them in the first CTA data block instead (HF-EEODB).
+    BOOL counted = size > 128 && size >= 256 && e[128] == 0x02 && e[130] >= 7 && e[132] >> 5 == 7 && (e[132] & 0x1F) >= 2 && e[133] == 0x78 && e[134] == out->extensions;
+    if (e[126] != out->extensions && !counted) { *why = @"The EDID length does not match its extension count."; return kExitMalformed; }
     out->major = e[18]; out->minor = e[19];
     for (int d = 54; d < 126; d += 18) {
         if (e[d] || e[d + 1] || e[d + 3] != 0xFC) continue;
@@ -171,7 +172,7 @@ static int limitEDID(NSData *edid, Level limit, NSData **result, ParsedEDID *bef
     // Re-parse the edit and check that it did exactly what was meant, and nothing else.
     if (parseEDID(c, copy.length, after, why)) { *why = selfCheck; return kExitMalformed; }
     if (after->hfCount != before->hfCount) { *why = selfCheck; return kExitMalformed; }
-    if (after->level != limit) { *why = selfCheck; return kExitMalformed; }
+    if (after->level > limit) { *why = selfCheck; return kExitMalformed; }
     const uint8_t *o = edid.bytes;
     for (NSUInteger i = 0; i < edid.length; i++) {
         if (o[i] == c[i]) continue;
@@ -421,10 +422,9 @@ static BOOL isVideoMode(NSDictionary *m) {
     return (w == 1280 && h == 720) || (w == 1920 && h == 1080) || (w == 2048 && h == 1080) || (w == 3840 && h == 2160) || (w == 4096 && h == 2160);
 }
 
-// Which mode to set after an apply. The resolution belongs to System Settings: put back the one the user had, if the limited link
-// still offers it. Without one the Mac's own choice stays, except on a Blackmagic input, where it is 1920x1200 and no card takes it.
-static NSDictionary *modeToRestore(NSDictionary *wanted, NSDictionary *current, unsigned vendor) {
-    if (wanted) return sameMode(wanted, current) ? nil : wanted;
+// The resolution belongs to System Settings: after an apply the one the user had is put back. Without one, or when the limited link
+// does not offer it, the Mac's own choice stays, except on a Blackmagic input, where it is 1920x1200 and no card takes it.
+static NSDictionary *captureMode(NSDictionary *current, unsigned vendor) {
     return vendor == kBlackmagic && !isVideoMode(current) ? plainMode(1920, 1080, 60) : nil;
 }
 
@@ -620,8 +620,10 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
         if (snapshot && modeWork && !dark) { // what the Mac shows after the apply, when the snapshot says so
             NSDictionary *d = device.display, *after = dictionaryIn(willApply ? d[@"modeAfterApply"] : nil) ?: dictionaryIn(d[@"currentMode"]);
             NSArray *modes = dictionariesIn(willApply && d[@"modesAfterApply"] ? d[@"modesAfterApply"] : d[@"modes"]);
-            NSDictionary *target = modeToRestore(wanted, after, device.vendor);
+            BOOL lost = wanted && !sameMode(wanted, after) && pickMode(modes, wanted) < 0;
+            NSDictionary *target = !wanted || lost ? captureMode(after, device.vendor) : sameMode(wanted, after) ? nil : wanted;
             if (target && pickMode(modes, target) >= 0) out[@"modeToSet"] = target;
+            out[@"modeRestored"] = lost ? @NO : @YES; // not @(!lost): that is a number, not a JSON boolean
         }
         out[@"dryRun"] = @YES; printJSONLine(out);
         return 0;
@@ -639,9 +641,12 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
         hint[@"applies"] = [recent arrayByAddingObject:@((long long)ctx.now)];
         if (!writeHint(ctx.bootID, identifier, hint)) return refuse(kExitNoCall, @"MonitorSwitch could not save its state, so nothing was changed. Check the free disk space.");
         IOReturn result = avSetVirtualEDID((__bridge CFTypeRef)device.service[@"av"], 1, (__bridge CFDataRef)limited);
-        if (result != kIOReturnSuccess) return refuse(kExitNoCall, [NSString stringWithFormat:@"macOS refused the HDMI change (error 0x%x).", result]);
-        // The rest of the deadline belongs to the check of the limit (2 s), the mode list (4 s) and the readback (2 s).
-        if (!(screen = waitForDisplayBack(device, 3.0, kApplyDeadline - 9))) return refuse(kExitTimeout, kDidNotComeBack);
+        if (result != kIOReturnSuccess) {
+            writeHint(ctx.bootID, identifier, device.hint); // an earlier limit is still in force
+            return refuse(kExitNoCall, [NSString stringWithFormat:@"macOS refused the HDMI change (error 0x%x).", result]);
+        }
+        // The rest of the deadline belongs to the check of the limit (2 s), the last mode (4 + 2 s) and the capture mode (1 s).
+        if (!(screen = waitForDisplayBack(device, 3.0, kApplyDeadline - 10))) return refuse(kExitTimeout, kDidNotComeBack);
         if (!displayWaitUntil(^BOOL(NSArray *now) {
             for (HDMIDevice *d in findDevices(loadServices(nil), now, loadHints(ctx.bootID))) if ([d.identifier isEqual:identifier]) return d.limit != kLevelNone;
             return NO;
@@ -650,14 +655,17 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     }
     if (modeWork) {
         CGDirectDisplayID display = numberOf(screen, @"id");
-        NSDictionary *target = modeToRestore(wanted, liveCurrentMode(display), device.vendor);
-        if (target) {
-            // The list of a new link can fill in a moment after the display is online. Not offered: the Mac's choice stays.
-            if (displayWaitUntil(^BOOL(NSArray *unused) { return setLiveMode(display, target); }, 4.0)) {
-                out[@"changed"] = @YES;
-                displayWaitUntil(^BOOL(NSArray *unused) { return sameMode(liveCurrentMode(display), target); }, 2.0);
-            }
-        }
+        // The list of a new link can fill in a moment after the display is online, so a mode is tried for a while.
+        BOOL (^put)(NSDictionary *, double, double) = ^BOOL(NSDictionary *mode, double tries, double settles) {
+            if (sameMode(liveCurrentMode(display), mode)) return YES;
+            if (!displayWaitUntil(^BOOL(NSArray *unused) { return setLiveMode(display, mode); }, tries)) return NO;
+            out[@"changed"] = @YES;
+            return displayWaitUntil(^BOOL(NSArray *unused) { return sameMode(liveCurrentMode(display), mode); }, settles);
+        };
+        BOOL restored = !wanted || put(wanted, 4.0, 2.0);
+        NSDictionary *capture = !wanted || !restored ? captureMode(liveCurrentMode(display), device.vendor) : nil;
+        if (capture) put(capture, wanted ? 0.2 : 4.0, 0.8);
+        out[@"modeRestored"] = @(restored);
         hint[@"modePending"] = @NO; writeHint(ctx.bootID, identifier, hint);
         out[@"mode"] = liveCurrentMode(display) ?: [NSNull null]; out[@"displayID"] = @(display);
     }

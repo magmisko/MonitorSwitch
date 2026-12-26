@@ -197,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if printsMenu { hdmi.readOnly = true; hdmi.refresh(); printMenuAndExit() } else { hdmi.start() }
     }
     private func showIcon(badge: Bool) {
-        let label = badge ? "MonitorSwitch, an HDMI mode is not active" : "MonitorSwitch"
+        let label = badge ? "MonitorSwitch, check HDMI Mode" : "MonitorSwitch"
         statusItem.button?.image = NSImage(systemSymbolName: badge ? "display.trianglebadge.exclamationmark" : "display", accessibilityDescription: label)
         statusItem.button?.toolTip = label
     }
@@ -218,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if CGGetOnlineDisplayList(32, &ids, &count) == .success, ids.prefix(Int(count)).contains(where: { CGDisplayIsBuiltin($0) == 0 }) { return true }
             return FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MonitorSwitch/hdmi.json").path)
         }
-        hdmi.isRunning = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+        hdmi.isRunning = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).allSatisfy(\.isTerminated) }
         hdmi.confirm = { device, apps in
             let alert = NSAlert(); alert.alertStyle = .warning
             alert.messageText = "\(ListFormatter.localizedString(byJoining: apps)) \(apps.count == 1 ? "is" : "are") running"
