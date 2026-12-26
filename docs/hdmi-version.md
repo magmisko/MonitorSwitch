@@ -16,7 +16,7 @@ the resolutions that fit. The resolution itself stays in System Settings.
 
 - `ddc-bridge hdmi limit ID 2.1|2.0|1.4` takes the device's own EDID, hides what is above the version in the HDMI Forum block, fixes that block's
   checksum, checks the edit again and gives it to macOS as a virtual EDID (`IOAVServiceSetVirtualEDIDMode`, private, found with `dlsym`).
-  HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags **(unverified on hardware)**; it keeps the
+  HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags; it keeps the
   4:2:0 formats, so the Mac may still offer 2160p60 in 4:2:0, which fits the HDMI 1.4 clock.
 - **Which devices:** external AV services that macOS itself reports as HDMI (`Transport` / `Downstream` of the framebuffer). The EDID cannot
   tell: a PG42UQ on DisplayPort has an HDMI block too. Never the built-in display. The id is manufacturer and product (`BMD-0000`); two devices of
