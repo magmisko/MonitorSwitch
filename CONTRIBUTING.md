@@ -35,9 +35,8 @@ ddc-bridge reconnect PROFILE
 ddc-bridge reconnect-all
 ddc-bridge hdmi strip IN OUT [2.0|1.4]     # file only: hide what is above that HDMI version in an EDID
 ddc-bridge hdmi status                     # connected HDMI devices: id, what they offer, the limit in force, current mode
-ddc-bridge hdmi limit ID 2.0|1.4 [--mode WxH/PWxPH@HZ] [--dry-run]   # apply if needed, put the resolution back, verify
-ddc-bridge hdmi ensure ID 2.0|1.4 [--mode ...]    # same, but never touches a device without a display
-ddc-bridge hdmi reset ID                   # CLI only: give the Mac the real EDID back (the display may need a cable replug)
+ddc-bridge hdmi limit ID 2.1|2.0|1.4 [--mode WxH/PWxPH@HZ] [--dry-run]   # apply if needed, put the resolution back, verify
+ddc-bridge hdmi ensure ID 2.1|2.0|1.4 [--mode ...]    # same, but never touches a device without a display
 ```
 
 | Exit | Meaning |
@@ -49,12 +48,12 @@ ddc-bridge hdmi reset ID                   # CLI only: give the Mac the real EDI
 | 8 | Refused for safety (no other real active display would remain, or built-in display) |
 | 9 | Private call missing or returned an error (`hdmi`: also when the state file could not be saved) |
 | 13 | `hdmi limit`/`ensure`: kept failing (a 4th apply within 60 s); replug the HDMI cable |
-| 14 | `hdmi strip`/`reset`: nothing to change |
+| 14 | `hdmi strip`: nothing to change |
 | 15 | `hdmi`: malformed EDID, or the edited copy failed its own check; nothing changed |
 | 10 | Call accepted but the state was not reached in time (`hdmi`: the display did not come back, or macOS did not keep the limit) |
 | 11 | Another display change is in progress |
 
-`Tests/test_display_policy.py` runs the helper on JSON display snapshots in `Tests/fixtures/` (`--snapshot FILE --state-dir DIR`, test only, never calls the private API). `Tests/test_hdmi_policy.py` does the same for the `hdmi` verbs; its snapshots add `avServices` (location, transport and live EDID hex), per-display `modes`, `currentMode`, `modesAfterApply`, `modeAfterApply` and a `now` clock. Never run a real `disconnect`, `reconnect` or `hdmi limit|ensure|reset` in tests or CI.
+`Tests/test_display_policy.py` runs the helper on JSON display snapshots in `Tests/fixtures/` (`--snapshot FILE --state-dir DIR`, test only, never calls the private API). `Tests/test_hdmi_policy.py` does the same for the `hdmi` verbs; its snapshots add `avServices` (location, transport and live EDID hex), per-display `modes`, `currentMode`, `modesAfterApply`, `modeAfterApply` and a `now` clock. Never run a real `disconnect`, `reconnect` or `hdmi limit|ensure` in tests or CI.
 
 ## Validate and test
 
@@ -68,7 +67,7 @@ The validator uses only Python's standard library. The app itself has no Python 
 
 Use the built helper's `info` command for a read-only check. When testing an input change, plan a return path through the physical input button or a timed restore. Test one small brightness/volume change at a time and restore the original value. Do not test firmware, power-off, factory reset, EEPROM or unknown vendor commands.
 
-The app currently supports one profiled external display at a time and Apple Silicon IOAVService transport. A model needing a different protocol or transport needs a code change and additional review, rather than just a JSON entry.
+The app supports several profiled external displays, one of each model, on the Apple Silicon IOAVService transport. A model needing a different protocol or transport needs a code change and additional review, rather than just a JSON entry.
 
 Please include the connection used, tested inputs, return-switch behavior, and any HDR or picture-mode restrictions in your pull request. Never include signing keys, account credentials or individual monitor serial numbers.
 

@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-// HDMI mode of every HDMI output for the ddc-bridge helper. See docs/hdmi-mode.md.
+// HDMI version of every HDMI output for the ddc-bridge helper. See docs/hdmi-version.md.
 // Verbs: `hdmi status | limit ID LEVEL | ensure ID LEVEL | strip IN OUT [LEVEL]`; LEVEL is 2.1, 2.0 or 1.4, ID comes from status.
 // `strip` is file in, file out, no device, no private API. The others use IOAVService calls found with dlsym and take
 // `--snapshot FILE --state-dir DIR` in tests (never a private call, never a hint written).

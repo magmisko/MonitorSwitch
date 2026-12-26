@@ -559,7 +559,7 @@ static int selectDevice(Context *ctx, NSString *identifier, HDMIDevice **device)
     if (code) return code;
     for (HDMIDevice *d in ctx->devices) if ([d.identifier isEqual:identifier]) *device = d;
     if (!*device) return refuse(kExitNone, @"This HDMI device is not connected.");
-    if ((*device).ambiguous) return refuse(kExitAmbiguous, @"Two devices of this model are connected. Leave one connected to change its HDMI mode.");
+    if ((*device).ambiguous) return refuse(kExitAmbiguous, @"Two devices of this model are connected. Leave one connected to change its HDMI version.");
     if ((*device).problem) return refuse(kExitMalformed, (*device).problem);
     return 0;
 }
@@ -641,7 +641,7 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
     BOOL modeWork = willApply || device.pending;
     NSArray *remaining = remainingWithout(&ctx, device), *recent = recentApplies(device.hint, ctx.now);
     if (willApply && !remaining.count) return refuse(kExitRefused, kNothingRemains);
-    if (willApply && recent.count >= kGuardLimit) return refuse(kExitLooping, @"The HDMI mode could not be kept. Replug the HDMI cable.");
+    if (willApply && recent.count >= kGuardLimit) return refuse(kExitLooping, @"The HDMI version could not be kept. Replug the HDMI cable.");
 
     NSMutableDictionary *out = [@{@"state": state, @"limit": levelName(limit), @"willApply": @(willApply), @"modeToSet": [NSNull null],
                                   @"displayID": device.display[@"id"] ?: [NSNull null], @"remaining": remaining, @"changed": @NO, @"edidSHA256": edidDigest(target)} mutableCopy];
@@ -677,7 +677,7 @@ static int changeVerb(NSString *identifier, Level limit, NSDictionary *wanted, B
         if (!displayWaitUntil(^BOOL(NSArray *now) {
             for (HDMIDevice *d in findDevices(loadServices(nil), now, loadHints(ctx.bootID))) if ([d.identifier isEqual:identifier]) return [d.edid isEqual:target];
             return NO;
-        }, 2.0)) return refuse(kExitTimeout, @"macOS did not keep the HDMI mode. Try again, or replug the HDMI cable.");
+        }, 2.0)) return refuse(kExitTimeout, @"macOS did not keep the HDMI version. Try again, or replug the HDMI cable.");
         out[@"state"] = @"in-force"; out[@"changed"] = @YES;
     }
     if (modeWork) {

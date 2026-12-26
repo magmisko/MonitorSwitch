@@ -1,4 +1,4 @@
-"""Policy of the HDMI mode verbs (docs/hdmi-mode.md).
+"""Policy of the HDMI version verbs (docs/hdmi-version.md).
 Runs `ddc-bridge hdmi status|limit|ensure ... --snapshot FILE --state-dir DIR`. A snapshot implies a dry run:
 the private IOAVService call, the display configuration and the hint file are never touched.
 

@@ -1,4 +1,4 @@
-# Design: HDMI mode for every HDMI output (1.6)
+# Design: HDMI version for every HDMI output (1.6)
 
 Anything not proven on hardware is marked **(unverified)**.
 
@@ -9,12 +9,12 @@ HDMI 2.1 (Max_FRL_Rate 5), a MacBook Pro (M4 Max) connected straight to it train
 with signal, while macOS shows the display as online. With HDMI 2.1 hidden from the Mac the card captured 600 of 600 frames (2026-12-20).
 The same choice can help any receiver, switcher or capture device that announces more than it handles.
 
-The model is a cable of an older version: the user picks **Automatic**, **HDMI 2.0** or **HDMI 1.4** for a device, and macOS then offers
+The model is a cable of another version: the user picks **HDMI 2.1**, **2.0** or **1.4** for a device, up to what it can do, and macOS then offers
 the resolutions that fit. The resolution itself stays in System Settings.
 
 ## How
 
-- `ddc-bridge hdmi limit ID 2.0|1.4` reads the live EDID, hides what is above the limit in the HDMI Forum block, fixes that block's
+- `ddc-bridge hdmi limit ID 2.1|2.0|1.4` takes the device's own EDID, hides what is above the version in the HDMI Forum block, fixes that block's
   checksum, checks the edit again and gives it to macOS as a virtual EDID (`IOAVServiceSetVirtualEDIDMode`, private, found with `dlsym`).
   HDMI 2.0 hides Max_FRL_Rate and DSC. HDMI 1.4 also hides the TMDS clock above 340 MHz with its SCDC and scrambling flags **(unverified on hardware)**; it keeps the
   4:2:0 formats, so the Mac may still offer 2160p60 in 4:2:0, which fits the HDMI 1.4 clock.
@@ -22,31 +22,35 @@ the resolutions that fit. The resolution itself stays in System Settings.
   tell: a PG42UQ on DisplayPort has an HDMI block too. Never the built-in display. The id is manufacturer and product (`BMD-0000`); two devices of
   one model are shown and refused. No serial number is stored or printed.
 - **Refused** when no other real display stays lit, because the limited one could stay dark.
-- **In force** means that the live EDID is byte for byte the one injected during this start of the Mac (SHA-256 per device in `hdmi.json`).
-  `limit` and `ensure` do nothing when the device offers no more than the limit: applying again cuts the picture for about 2.8 s (measured).
-- **Only downwards.** Automatic, or a higher mode, takes effect after a replug or a restart. Taking the virtual EDID away live left the display dark
-  until a replug (measured), so the menu never does it; `hdmi reset ID` exists on the command line only.
+- **Both directions.** The target is always made from the device's own EDID; at the best version it is that EDID, byte for byte. It is given to macOS as a
+  virtual EDID as well. Taking the virtual EDID away instead (mode 0) left the display dark until a replug (measured), so nothing does that.
+- **The device's own EDID** cannot be read while a virtual one is in use, so `hdmi.json` keeps the few bytes that were changed (`undo`), never the whole EDID,
+  which could hold a serial number. The live EDID counts as ours only when it is byte for byte the one injected during this start of the Mac (SHA-256).
+  A record that does not fit is not used: the device then seems to offer only the current version, until a replug shows its own EDID again.
+- `limit` and `ensure` do nothing when macOS already uses the target: applying again cuts the picture for about 2.8 s (measured).
 - **Resolution:** the app remembers the last one the user had with the limit. After an apply the helper puts it back (`--mode`) if macOS chose another one and the
   limited link offers it. Without a remembered one, or when it is not offered, the Mac's choice stays. The one exception is a Blackmagic input: its
   preferred mode is 1920x1200, which no card captures, so a mode that is not a video format becomes 1080p60. A resolution that could not be put back is
-  said (`modeRestored: false`): after a click in an alert, after an automatic restore in the state line and the icon. The app keeps it and tries again after
-  the next loss, until the user sets another resolution or clicks the mode.
+  said (`modeRestored: false`): after a click in an alert, after an automatic restore in the row under the device and the icon. The app keeps it and tries again after
+  the next loss, until the user sets another resolution or reads the message.
 - The public mode list leaves out 3840x2160 with one pixel per point (measured), so the helper falls back to the window server's own list
   (`CGSGetDisplayModeDescriptionOfLength`, `CGSConfigureDisplayMode`, through `dlsym`). Setting a mode that way is **(unverified on hardware)**.
 - Four applies for one device in 60 s are taken for a loop (exit 13). An apply that stopped halfway (`modePending`) is finished by the next `ensure`.
 
 ## Menu and events (`HDMIControl.swift`)
 
-- **HDMI Mode** shows when at least one HDMI device is connected, with a section per device: the state, the choices up to what the device can do, **Try Again**.
-- State is read at launch, when the menu opens and after a change, only while an external display is online or a limit was set before (`hdmi.json`). While a mode is chosen the app also observes display
-  changes, wakes and the end of a chosen app, reads the state then (also with no display online: an input may be dark), and runs `hdmi ensure` only for a device that lost its limit. One helper at a time. No timer.
+- One flat menu. For every monitor: its name, its inputs, its **Controls ▸**; then the next one. A device without DDC (a capture input) has its name and Controls only.
+  The versions are in Controls, with the one in use checked. A monitor that is connected over HDMI and has a profile is one section, not two (matched by manufacturer and product).
+- Nothing is explained in gray rows. When something is wrong, **HDMI Needs Attention…** appears under the device; it opens an alert with the reason and **Try Again**.
+- State is read at launch, when the menu opens and after a change, only while an external display is online or a limit was set before (`hdmi.json`). While a version below 2.1 is chosen the app also observes display
+  changes, wakes and the end of a chosen app, reads the state then (also with no display online: an input may be dark), and runs `hdmi ensure` only for a device that lost its version. One helper at a time. No timer.
   Without a choice nothing is observed.
 - Opening the menu repairs a loss that sent no notification, but does not repeat a known failure. `--print-menu` never starts a change.
-- The user chooses apps under "Wait While These Apps Run" (no app is built in). While one runs, the automatic change is held back, shown, and made when that app quits.
-  A manual change then asks first; Cancel brings the old choice back. It is decided on a state read for that click.
-  A dark input has no picture to interrupt, so it does not ask. After a failure the new choice stays, with the reason and **Try Again**.
-- A connected device without a display is "dark". It is never touched automatically; choosing a mode or **Try Again** applies the limit again **(unverified on hardware)**.
-- The icon warns only when a chosen mode is not active on a connected device, or a device did not come back after a change. An unplugged device warns about nothing.
+- The user chooses apps under "Keep HDMI Unchanged While Running" (no app is built in). While one runs, the automatic change is held back, shown, and made when that app quits.
+  A manual change then asks first; the choice is stored only after the yes. It is decided on a state read for that click.
+  A dark input has no picture to interrupt, so it does not ask. After a failure the new choice stays, with the reason and another try.
+- A connected device without a display is "dark". It is never touched automatically; choosing a version or **Try Again** applies it again **(unverified on hardware)**.
+- The icon warns only when a chosen version is not in use on a connected device, or a device did not come back after a change. An unplugged device warns about nothing.
 
 ## Measured (MacBook Pro M4 Max, macOS 26.6, DeckLink 8K Pro G2, Desktop Video 16.6)
 
@@ -70,9 +74,9 @@ other displays blink; other Macs and macOS versions.
 - An unplugged device is not in the menu, so its choice can be changed only when it is connected again.
 - Interlaced modes are not told apart from progressive ones. macOS offered none on the tested Mac.
 - With an adapter or hub the limit applies to what the Mac sees; the adapter may train its own link to the device.
-- "Up to HDMI 2.1" is what the device announces, not a measurement of the link.
+- The checked version is what macOS was given, not a measurement of the link.
 
 ## Tests
 
 No hardware needed: `Tests/test_hdmi_edid.py` (the EDID edit on files), `Tests/test_hdmi_policy.py` (the policy on snapshots) and
-`Tests/test_hdmi_control.py` (the menu logic with a fake helper). Tests and CI never run a real `hdmi limit`, `ensure` or `reset`.
+`Tests/test_hdmi_control.py` (the menu logic with a fake helper). Tests and CI never run a real `hdmi limit` or `ensure`.

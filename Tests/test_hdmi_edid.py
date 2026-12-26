@@ -1,4 +1,4 @@
-"""EDID edit rules of the HDMI mode feature (docs/hdmi-mode.md, E1-E16).
+"""EDID edit rules of the HDMI version feature (docs/hdmi-version.md, E1-E16).
 Runs `ddc-bridge hdmi strip IN OUT [2.0|1.4]` on files only: no display, no private API.
 
 Exit codes of `hdmi strip`: 0 changed, 14 nothing to change, 15 malformed EDID, 2 usage. A refusal never writes the output file.

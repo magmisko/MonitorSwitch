@@ -1,7 +1,7 @@
 import Foundation
 
 // The HDMI version of every HDMI device: what the user chose, when the helper runs, and what the menu and the icon say. No AppKit, so
-// Tests/hdmi_control_tests.swift can drive it with a fake helper. Design: docs/hdmi-mode.md.
+// Tests/hdmi_control_tests.swift can drive it with a fake helper. Design: docs/hdmi-version.md.
 
 enum HDMILevel: String, Codable, Comparable, CaseIterable {
     case v21 = "2.1", v20 = "2.0", v14 = "1.4"  // the order in the menu
