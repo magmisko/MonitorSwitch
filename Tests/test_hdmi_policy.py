@@ -260,7 +260,10 @@ class HdmiPolicyTests(unittest.TestCase):
 
     def test_a_damaged_record_is_not_used(self):
         live = [service(limited(load_fixture()))]
-        for undo in ({'9': 1}, {'300': 1}, {str(BYTE7): 256}, {str(BYTE7): 'x'}, {str(BYTE7): 0x50}, [], None):  # the last byte change breaks the checksum
+        own, two = load_fixture(), limited(load_fixture())
+        full = {str(i): own[i] for i in range(len(two)) if own[i] != two[i]}
+        base = {'9': own[9] ^ 1, '127': (own[127] + own[9] - (own[9] ^ 1)) & 255}  # a valid checksum, but the base block is never ours
+        for undo in ({**full, **base}, {**full, str(BYTE7): full[str(BYTE7)] + 256}, {'9': 1}, {'300': 1}, {str(BYTE7): 256}, {str(BYTE7): 'x'}, {str(BYTE7): 0x50}, [], None):  # the last byte change breaks the checksum
             self.hint()
             record = json.loads((self.state / 'hdmi.json').read_text())
             record['devices'][CARD]['undo'] = undo

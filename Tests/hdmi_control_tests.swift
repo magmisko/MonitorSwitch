@@ -113,6 +113,7 @@ test("C14 a choice at the device's own version needs no change but is kept, in c
 }
 test("C15 versions above the device are not offered, and the one in use is checked, not the choice") {
     let r = Rig(); r.devices[0].level = "1.4"; r.devices[0].native = "1.4"; r.control.start(); equal(r.row().options, [.v14]); r.chose("CARD", .v20); equal(r.row().options, [.v14]); equal(r.row().selected, .v14)
+    r.control.displaysChanged(); equal(r.changes, [])  // its best is in use: nothing to restore
 }
 test("C16 a chosen app: a manual change asks, Cancel leaves everything as it was") {
     let r = Rig(); r.live = [recorder]; r.answer = false; r.control.start(); r.control.choose("CARD", .v20)
@@ -137,7 +138,7 @@ test("C21 an app that is not chosen holds nothing back") {
 }
 test("C22 a manual failure shows the helper's sentence; the version still in use stays checked") {
     let r = Rig(); r.control.start(); r.code = 9; r.sentence = "Refused."; r.control.choose("CARD", .v20)
-    equal(r.errors, ["Could not set Card to HDMI 2.0: Refused."]); equal(r.row().selected, .v21); equal(r.row().problem, r.sentence); check(r.control.view.badge, "badge"); check(r.row().canRetry, "retry")
+    equal(r.errors, ["Could not set Card to HDMI 2.0: Refused."]); equal(r.control.view.rows.map(\.id), ["CARD", "TV"]); equal(r.row().selected, .v21); equal(r.row().problem, r.sentence); check(r.control.view.badge, "badge"); check(r.row().canRetry, "retry")
     r.code = 0; r.control.retry("CARD"); equal(r.row().problem, nil); check(!r.control.view.badge, "badge gone")
 }
 test("C23 a device that did not come back stays in the menu with the reason and every version") {
