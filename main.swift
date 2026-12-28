@@ -140,7 +140,7 @@ final class Section {
     var reading = false
     init(profile: MonitorProfile?, hdmiID: String?, name: String) {
         self.profile = profile; self.hdmiID = hdmiID; title = TitleRow(name)
-        titleItem.title = name; titleItem.view = title
+        titleItem.title = name; titleItem.view = title; titleItem.isEnabled = false  // a name, not a choice: the arrow keys pass it
         controls.autoenablesItems = false
     }
     func show(_ name: String) { if titleItem.title != name { titleItem.title = name; title.show(name) } }
@@ -360,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for entry in settingsMenu.items + menu.items { entry.submenu = nil }
         menu.removeAllItems(); settingsMenu.removeAllItems(); sections = []
         if monitors.isEmpty {
-            let none = NSMenuItem(title: statusText, action: nil, keyEquivalent: ""); none.view = TitleRow(statusText); menu.addItem(none)
+            let none = NSMenuItem(title: statusText, action: nil, keyEquivalent: ""); none.view = TitleRow(statusText); none.isEnabled = false; menu.addItem(none)
             menu.addItem(item("Reconnect Displays", #selector(reconnectAllDisplays))); menu.addItem(.separator())
         }
         var shortcut = 0
