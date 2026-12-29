@@ -13,6 +13,7 @@ SDK_VERSION="$(xcrun --show-sdk-version)"
 SDK_PATH="$(xcrun --show-sdk-path)"
 MIN_VERSION=14.0
 python3 scripts/validate_profiles.py
+python3 scripts/check_icon.py Resources/AppIcon.icon
 mkdir -p build/ModuleCache "$APP/Contents/MacOS" "$APP/Contents/Resources"
 LINK_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_VERSION" -Xlinker "$SDK_VERSION")
 xcrun clang -Os -fmodules -fmodules-cache-path="$PWD/build/ModuleCache" \
