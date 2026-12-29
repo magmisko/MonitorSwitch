@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased / 1.6.1
+## 1.6.1
 
 - Add an app icon. The menu bar symbol is unchanged.
 
