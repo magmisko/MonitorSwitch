@@ -54,7 +54,7 @@ the resolutions that fit. The resolution itself stays in System Settings.
 - A connected device without a display is "dark". It is never touched automatically; choosing a version or **Try Again** applies it again **(unverified on hardware)**.
 - The icon warns only when a chosen version is not in use on a connected device, or a device did not come back after a change. An unplugged device warns about nothing, except one that went away during a change: it looks the same as one that did not come back, so it stays until the next try.
 
-## Measured (MacBook Pro M4 Max, macOS 26.6, DeckLink 8K Pro G2, Desktop Video 16.6)
+## Measured (MacBook Pro M4 Max, macOS 26.6 unless noted, DeckLink 8K Pro G2, Desktop Video 16.6)
 
 Frames are counted by the card at 10-bit YUV, in the display mode the Mac reported.
 
@@ -68,11 +68,12 @@ Frames are counted by the card at 10-bit YUV, in the display mode the Mac report
 | Down (2.1 to 2.0 or 1.4, 2.0 to 1.4) or 1.4 to 2.0, without a replug | 2.2 to 3.5 s, every time |
 | Up to 2.1 without a replug, helper | 9.4 to 10.3 s, 5 of 5, with the resolution put back |
 | Link after the way up to 2.1 | FRL rate 0: the training of the 2.1 link failed (an explicit retrain ends with an error after 7 s) and macOS fell back; 359 of 359 frames at 2160p60 |
+| Restart with 2.0 chosen, macOS 27.3.1 (2026-12-28), once | 2.0 and 2160p60 restored at app start in 4.1 s; read from the state, no frames counted |
 
 One earlier attempt to go up with a test tool stayed dark for the 12 s it watched; choosing 2.0 brought the display back in 2 s. It was not seen again in 12 further attempts.
 
 **(Unverified):** a real 2.1 link after the way up, on a device that can hold one; any device other than the DeckLink; adapters and hubs; replug, display sleep, system
-sleep, restart, mirroring, HDR, audio; whether the other displays blink; other Macs and macOS versions.
+sleep, mirroring, HDR, audio; whether the other displays blink; other Macs and macOS versions.
 
 ## Limits
 

@@ -58,7 +58,7 @@ Some HDMI devices announce more than they can handle, and the Mac always takes t
 - When something is wrong, the menu bar icon gets a warning mark and **HDMI Needs Attention…** appears under the device; it says why and offers another try. MonitorSwitch cannot see whether the device receives a picture.
 - Another display must be on: MonitorSwitch does not change the only active display, because it could stay dark. Two devices of the same model cannot be told apart, so leave one connected.
 - It uses **private** macOS calls (`IOAVServiceSetVirtualEDIDMode` and related), looked up at run time. Apple may change them; if they are missing, only this feature reports an error.
-- **Tested** so far: a DeckLink 8K Pro G2 on a MacBook Pro (M4 Max), with development builds: all three versions, both directions, 2160p60 captured without a lost frame. With this card HDMI 2.1 fell back to HDMI 2.0. Restoring after a replug, sleep or restart, other devices and adapters are **not verified** yet.
+- **Tested** so far: a DeckLink 8K Pro G2 on a MacBook Pro (M4 Max), with development builds: all three versions, both directions, 2160p60 captured without a lost frame. With this card HDMI 2.1 fell back to HDMI 2.0. After one restart, on macOS 27.3.1, the chosen version and resolution were back. Restoring after a replug or sleep, other devices and adapters are **not verified** yet.
 - **If the display stays dark, in this order:** 1. choose the version again; 2. replug the HDMI cable; 3. restart the Mac.
 
 For scripts, the same through the helper (exit codes are in [CONTRIBUTING.md](CONTRIBUTING.md)):

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased / 1.6
+## 1.6
 
 - New menu: every connected monitor has its name, its inputs and its **Controls ▸**, one below the other. Port Names and Disconnect Display moved into Controls; Start at Login and About into **Settings ▸**.
 - Several supported monitors can be connected at once. The shortcuts count through the inputs of all of them. `info` now returns a list (`monitors`).
