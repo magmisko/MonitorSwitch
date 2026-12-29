@@ -26,19 +26,32 @@ xcrun swiftc -O -sdk "$SDK_PATH" -target "arm64-apple-macos$MIN_VERSION" \
 cp Vendor/m1ddc/LICENSE "$APP/Contents/Resources/m1ddc-LICENSE.txt"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp monitors.json "$APP/Contents/Resources/monitors.json"
+# actool can end with 0 and write nothing, so the files are checked, not its exit code.
+rm -f "$APP/Contents/Resources/Assets.car" "$APP/Contents/Resources/AppIcon.icns"
+ICON_LOG="$(xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon --platform macosx \
+  --minimum-deployment-target "$MIN_VERSION" --output-partial-info-plist build/icon-info.plist 2>&1)" || true
+for file in Assets.car AppIcon.icns; do
+  if [[ ! -s "$APP/Contents/Resources/$file" ]]; then
+    echo "$ICON_LOG" >&2
+    echo "The app icon was not built ($file is missing). Xcode 26 or later is needed." >&2
+    exit 1
+  fi
+done
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>InputSwitch</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>sk.mk.InputSwitch</string>
 <key>CFBundleName</key><string>MonitorSwitch</string>
 <key>CFBundleDisplayName</key><string>MonitorSwitch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
-<key>CFBundleShortVersionString</key><string>1.6</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>1.6.1</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

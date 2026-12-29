@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased / 1.6.1
+
+- Add an app icon. The menu bar symbol is unchanged.
+
 ## 1.6
 
 - New menu: every connected monitor has its name, its inputs and its **Controls ▸**, one below the other. Port Names and Disconnect Display moved into Controls; Start at Login and About into **Settings ▸**.

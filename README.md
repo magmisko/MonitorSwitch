@@ -87,7 +87,7 @@ Profiles live in [`monitors.json`](monitors.json). [CONTRIBUTING.md](CONTRIBUTIN
 
 ## Build from source
 
-Requires Xcode or its Command Line Tools and Python 3 for build-time profile validation. Python is not used by the app.
+Requires Xcode 26 or later (for the app icon) and Python 3 for build-time profile validation. Python is not used by the app.
 
 ```sh
 python3 -m unittest discover -s Tests

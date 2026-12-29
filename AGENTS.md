@@ -7,6 +7,7 @@ Small native macOS menu bar app. Swift/AppKit UI; a short-lived Objective-C help
 - `bash build.sh` writes `dist/MonitorSwitch.app`. An alternative output directory is the first argument.
 - For distribution set `SIGNING_IDENTITY` to a Developer ID Application identity before building, then run `bash notarize.sh`. `NOTARY_PROFILE` selects an existing Keychain profile. Never put credentials in the repository.
 - Both binaries must link against the current actual SDK. The build checks `LC_BUILD_VERSION`; do not remove this check.
+- The app icon is `Resources/AppIcon.icon`; `scripts/make-icon.swift` draws its layers. `build.sh` compiles it and fails when it is missing.
 - Keep the app native and small: standard menu items, standard AppKit controls, no web runtime.
 - After changing settings UI verify the window actually opens. Add views to a common hierarchy before activating constraints. Set window position before showing it, and disable restoration when managing placement.
 
