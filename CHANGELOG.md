@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2
+
+- Redraw the app icon on a calmer slate background. Nothing else changed.
+
 ## 1.6.1
 
 - Add an app icon. The menu bar symbol is unchanged.
